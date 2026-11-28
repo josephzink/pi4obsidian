@@ -92,17 +92,29 @@ export class RpcProcess {
     const control = child.stdio[3] as Readable & Writable;
     this.control = control;
     control.on('error', () => { if (!this.closing) fail(new Error('Pi 桥接连接已中断。')); });
-    readJsonl(control, (record) => { if (!this.failed && !this.closing) this.options.onControl(record); }, fail);
+    control.on('close', () => {
+      // On startup failure fd 3 can close before stderr drains. Preserve the more
+      // useful Node/exit diagnostic; a live process losing only its bridge fails closed.
+      setTimeout(() => {
+        if (!this.closing && child.exitCode === null && child.signalCode === null) fail(new Error('Pi 桥接连接已关闭，权限策略不可用，请重新连接。'));
+      }, 50).unref();
+    });
+    readJsonl(control, (record) => {
+      if (this.failed || this.closing) return;
+      if (record.type === 'permission_response') this.receive({ ...record, type: 'response', command: 'set_permission' });
+      else this.options.onControl(record);
+    }, fail);
   }
 
   request(command: string, fields: WireRecord = {}): Promise<WireRecord> {
-    if (this.failed || !this.child?.stdin || this.child.exitCode !== null) return Promise.reject(new Error('Pi 未连接。'));
+    if (this.failed || this.closing || !this.child?.stdin || this.child.exitCode !== null) return Promise.reject(new Error('Pi 未连接。'));
     const id = randomUUID();
     return new Promise((resolve, reject) => {
       const pending: Pending = { command, resolve, reject };
       this.pending.set(id, pending);
       this.arm(id, pending);
-      void this.write(this.child!.stdin!, { ...fields, type: command, id }).catch((error: Error) => this.fail(error));
+      const stream = command === 'set_permission' ? this.control! : this.child!.stdin!;
+      void this.write(stream, { ...fields, type: command, id }).catch((error: Error) => this.fail(error));
     });
   }
 
@@ -115,7 +127,7 @@ export class RpcProcess {
     this.deadlinesPaused = paused;
     for (const [id, pending] of this.pending) {
       clearTimeout(pending.timer);
-      if (!paused) this.arm(id, pending);
+      this.arm(id, pending);
     }
   }
 
@@ -145,7 +157,7 @@ export class RpcProcess {
   }
 
   private arm(id: string, pending: Pending): void {
-    if (this.deadlinesPaused) return;
+    if (this.deadlinesPaused && pending.command !== 'set_permission') return;
     pending.timer = setTimeout(() => {
       if (this.pending.has(id)) this.fail(new Error('Pi 响应超时。请重新连接；任务不会自动重发。'));
     }, this.options.timeoutMs);
@@ -162,7 +174,7 @@ export class RpcProcess {
     }
     this.pending.delete(record.id);
     clearTimeout(pending.timer);
-    if (record.success) pending.resolve(object(record.data));
+    if (record.success) pending.resolve(pending.command === 'set_permission' ? record : object(record.data));
     else pending.reject(new Error(typeof record.error === 'string' ? record.error : 'Pi 拒绝了请求。'));
   }
 

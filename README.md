@@ -2,7 +2,7 @@
 
 Obsidian 桌面端的轻量 Pi CLI 前端。复用本机 Pi 的登录、模型、工具、Skills 和配置，不嵌入终端，也不另做模型后端。
 
-> 当前实现包括 [首轮对话 #2](https://github.com/josephzink/pi4obsidian/issues/2)、[笔记上下文 #3](https://github.com/josephzink/pi4obsidian/issues/3) 和 [Vault 会话管理 #4](https://github.com/josephzink/pi4obsidian/issues/4)。尚无只读/逐次确认模式、模型切换；这些由后续任务实现。
+> 当前实现包括 [首轮对话 #2](https://github.com/josephzink/pi4obsidian/issues/2)、[笔记上下文 #3](https://github.com/josephzink/pi4obsidian/issues/3)、[Vault 会话管理 #4](https://github.com/josephzink/pi4obsidian/issues/4) 和 [三档工具执行权限 #5](https://github.com/josephzink/pi4obsidian/issues/5)。#2–#4 已由用户报告通过；#5 已本地自动化验证，待 Obsidian 实机验收。模型与思考等级选择由 #6 实现。
 
 ## 当前能力
 
@@ -13,6 +13,7 @@ Obsidian 桌面端的轻量 Pi CLI 前端。复用本机 Pi 的登录、模型�
 - 输入 `@` 选择笔记或目录；上下文标签限宽省略，选区显示文字、文件/目录显示名称。悬停标签时向上弹出来源路径卡片；输入框和空白区域无通用 tooltip。编辑器选区自动附加，无需确认。
 - 新会话的原生 JSONL 只保存在当前 Vault 根目录的 `.pi4obsidian/sessions/`，不混入终端 Pi 的默认会话历史。
 - 当前 Vault 的会话列表、新建、重启后恢复与续聊，历史消息和工具明确标记，不自动重放。
+- Pi 默认、只读、逐次确认三档工具策略；只在空闲时切换并等待 Pi 确认。实际工具调用与嵌套调用均受检查，不仅隐藏工具按钮。
 - 单个 Vault 只有一个活动连接；繁忙时必须先停止再切换，关闭最后一个聊天视图或禁用插件会停止任务并有序关闭 Pi。
 
 ## 要求
@@ -45,7 +46,7 @@ pi-bridge.mjs
 
 然后在 Obsidian 的第三方插件设置中启用 **Pi for Obsidian**，通过侧栏图标或命令面板的 **Pi for Obsidian: Open chat** 打开聊天，点击 **连接 Pi（默认权限）**。
 
-若提示找不到 Pi，在插件设置中填写启动程序的绝对路径，例如 `~/.pi/agent/bin/pi`。路径可以含空格，但不能是 `node ...` 之类的 shell 命令。只复制前三个文件会缺少信任桥接功能，插件会明确报错。
+若提示找不到 Pi，在插件设置中填写启动程序的绝对路径，例如 `~/.pi/agent/bin/pi`。路径可以含空格，但不能是 `node ...` 之类的 shell 命令。四个文件须来自同一构建；缺失或过期的桥接文件会使信任/权限能力检查失败，不能只更新主程序。
 
 开发时可用 `npm run dev` 监视 TypeScript；样式或清单变化后重新运行构建。
 
@@ -81,7 +82,15 @@ pi-bridge.mjs
 
 ## 权限、信任与数据
 
-**此版本只提供 Pi 默认权限。** 连接后 Pi 沿用已有工具和审批配置，可以直接读写文件和执行命令；工作目录虽然是 Vault，但 **不是沙箱**，它可以访问当前系统用户有权访问的其他资源。不要把“Pi 默认”误认为只读或每次审批。
+会话中的 **权限模式** 下拉框提供三档，只在空闲时可切换；状态显示「已生效」才表示 Pi 已确认。每次连接、新建或恢复会话都从 **Pi 默认** 开始，不把上次选择存入插件设置或恢复为会话权限。
+
+- **Pi 默认**：保留用户已有工具清单和权限配置，不增加本插件审批；既有扩展审批仍有效。Pi 可能直接读写文件、执行命令，不代表只读或逐次审批。
+- **只读**：只放行精确来源为 Pi 内置的 `read`、`ls`、`grep`、`find`。写入、命令、自定义/MCP/未知工具、同名覆盖以及 `codemode`/代理工具均阻止，不信任工具自报的 `readOnlyHint`。不会擅自启用 Pi 配置中停用的工具。
+- **逐次确认**：上述内置读工具免本插件审批，其他工具每次执行前显示名称、调用 ID、父调用（若有）和完整参数。点击「允许」仅批准本次，父工具获批不等于嵌套工具获批。拒绝、取消、Esc、停止、关闭聊天或 2 分钟超时均不批准；超过 1 MiB 的审批参数直接拒绝，不展示截断后再放行。显示的参数冻结后不会被后续工具钩子悄悄改写；尝试修改的扩展可能导致该调用失败。
+
+切换期间不能发送任务或切换会话。策略切换拒绝、超时、确认不一致或桥接中断时会断开，不假装成功或静默降回默认。扩展主动重载/替换运行时同样断开，需显式重新连接或从列表恢复，重新打开后默认权限需要再次选择。
+
+**这是工具级策略，不是文件、进程或网络沙箱。** Vault 只是工作目录，读工具仍能读取当前系统用户可访问的 Vault 外路径；受信任扩展仍可在普通工具调用之外自行执行代码。
 
 Vault 信任是另一件事：它控制是否加载受信任控制的项目配置与扩展，不限制工具的系统权限。现存 Pi 信任决定和全局默认策略照常生效；新决定由用户选择，只有勾选“记住”才保存到 Pi 自己的信任记录。全局 Pi 配置与受信任扩展仍可执行代码。
 
@@ -108,12 +117,12 @@ npm audit
 PI4OBSIDIAN_TEST_PI="$(command -v pi)" npm test -- tests/real-pi.test.ts
 ```
 
-真实 Obsidian GUI 与真实模型的手工验收见 [首轮对话](docs/validation/issue-2.md)、[笔记上下文](docs/validation/issue-3.md) 和 [会话管理](docs/validation/issue-4.md)。#3 截至 `12dd21e` 已由用户报告测试通过；#4 本地自动化完成，待 GUI 复测。完整 MVP 的实机闭环属于 [#7](https://github.com/josephzink/pi4obsidian/issues/7)。
+真实 Obsidian GUI 与真实模型的手工验收见 [首轮对话](docs/validation/issue-2.md)、[笔记上下文](docs/validation/issue-3.md)、[会话管理](docs/validation/issue-4.md) 和 [三档权限](docs/validation/issue-5.md)。#2–#4 已由用户报告测试通过并关闭；#5 待 GUI 实机验收。完整 MVP 的实机闭环属于 [#7](https://github.com/josephzink/pi4obsidian/issues/7)。
 
 ## 实现说明
 
 主要入口为 `src/chat-session.ts`：连接、管理草稿上下文、发送、停止、响应交互、关闭，以及可观察会话状态。`src/obsidian-context.ts` 适配 Markdown 编辑器与 Vault 清单，`src/note-context.ts` 校验并读取笔记。`src/note-mention.ts` 提供输入框旁的笔记/目录选择，`src/context-path-card.ts` 提供标签上方的路径卡片（挂载到当前窗口 body，避免滚动容器裁切）；自动选区由 Obsidian 的 CodeMirror 更新事件驱动，不轮询笔记。CodeMirror 使用 Obsidian 提供的运行时，不打包另一份编辑器。视图只调用用户操作入口。`src/session-history.ts` 只在 Vault 专用范围内只读校验/列举原生 JSONL，并将 Pi 报告的当前分支转为历史展示；`src/context-prompt.ts` 共享 RPC 上下文封装和显示解包规则，避免发送与恢复样式不一致，不另建会话格式。`src/rpc-process.ts` 负责子进程、严格 JSONL、请求关联、超时与有序关闭。
 
-`pi-bridge.mjs` 是由用户 Pi 加载的小扩展。Pi 1.7 的首次启动信任判断发生在 RPC UI 就绪之前，因此桥接使用独立继承的双向描述符交换信任请求和就绪信息，不读取 Pi 正常 stdin，不伪造默认批准；后续扩展对话仍使用标准 RPC 协议。自定义 Pi 包装程序需要保留继承的描述符，不能吞掉它或向标准输出写入非协议内容。
+`pi-bridge.mjs` 是由用户 Pi 加载的小扩展。Pi 1.7 的首次启动信任判断发生在 RPC UI 就绪之前，因此桥接使用独立继承的双向描述符交换信任、就绪、策略确认与逐项工具审批，不读取 Pi 正常 stdin，也不通过可被任务文本调用的斜杠命令更改权限。`src/permission-policy.ts` 统一模式和内置读取来源识别，桥接在 Pi 的 `tool_call` 路径检查实际调用（含动态和嵌套调用），失联/运行时失效后拒绝调用；用户其他扩展的对话仍使用标准 RPC 协议，不伪造默认批准。自定义 Pi 包装程序需要保留继承的描述符，不能吞掉它或向标准输出写入非协议内容。
 
 未使用导出的 `RpcClient`，因为当前版本会固定以 `node <CLI JS>` 启动，并没有这个启动前信任通道；本插件需要直接运行用户安装的 Pi 启动程序。Pi 包只作为开发依赖提供类型和隔离集成测试，不打进插件运行时。

@@ -135,3 +135,49 @@ it('运行中禁用新建和恢复，用户点击停止后才重新开放切换'
   expect(button('新建会话').disabled).toBe(false);
   expect(root.querySelector<HTMLButtonElement>('.pi-chat-history-open')?.disabled).toBe(false);
 });
+
+it('权限下拉框仅显示已确认的生效模式，忙碌时禁用，恢复会话回到默认', async () => {
+  const select = root.querySelector<HTMLSelectElement>('.pi-chat-permissions select')!;
+  const status = root.querySelector('.pi-chat-permissions [role=status]')!;
+  expect(Array.from(select.options).map((option) => option.textContent)).toEqual(['Pi 默认', '只读', '逐次确认']);
+  expect(select.disabled).toBe(true);
+  expect(status.textContent).toContain('未生效');
+  const file = await historyFile();
+  button('连接 Pi（默认权限）').click();
+  await vi.waitFor(() => expect(select.disabled).toBe(false));
+  select.value = 'read-only';
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+  expect(select.value).toBe('pi-default');
+  expect(select.disabled).toBe(true);
+  expect(status.textContent).toContain('等待 Pi 确认');
+  expect(button('发送').disabled).toBe(true);
+  await vi.waitFor(() => expect(select.value).toBe('read-only'));
+  expect(status.textContent).toBe('已生效：只读');
+  await chat.send('hold');
+  expect(select.disabled).toBe(true);
+  await chat.stop();
+  expect(select.disabled).toBe(false);
+  await chat.restoreSession(file);
+  expect(select.value).toBe('pi-default');
+  expect(status.textContent).toBe('已生效：Pi 默认');
+  expect(root.textContent).toContain('不是文件、进程或网络沙箱');
+});
+
+it('审批界面将完整参数当文本展示，聚焦取消按钮，Esc 发出拒绝而非允许', async () => {
+  await chat.connect();
+  await chat.setPermissionMode('confirm');
+  const sending = chat.send('permission-dialog');
+  void sending.catch(() => {});
+  await vi.waitFor(() => expect(chat.state.dialogs[0]?.source).toBe('permission'));
+  const form = root.querySelector<HTMLElement>('.pi-chat-dialog')!;
+  expect(form.textContent).toContain('批准工具调用：write');
+  expect(form.textContent).toContain('父调用：ui-parent');
+  expect(form.textContent).toContain('<script>not executable</script>');
+  expect(form.querySelector('script')).toBeNull();
+  expect(document.activeElement?.textContent).toBe('取消');
+  document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  await sending;
+  expect(chat.state.dialogs).toEqual([]);
+  expect(root.querySelector('.pi-chat-dialog')).toBeNull();
+  expect(chat.state.entries).toEqual(expect.arrayContaining([expect.objectContaining({ text: 'permission:false' })]));
+});

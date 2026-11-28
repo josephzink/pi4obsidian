@@ -23,6 +23,7 @@ let saved = savedRecords.length > 0;
 let busy = false;
 let cleared = false;
 const dialogs = new Map();
+const permissionPrompts = new Map();
 const record = (message) => JSON.stringify(message) + '\r\n';
 const emit = (message) => process.stdout.write(record(message));
 const reply = (command, data = {}) => emit({ type: 'response', id: command.id, command: command.type, success: true, data });
@@ -49,9 +50,16 @@ function handle(command) {
     reply(command, { entries: savedRecords.filter((row) => row.type !== 'session'), leafId });
   } else if (command.type === 'prompt') {
     if (command.message === 'invalid-json') { process.stdout.write('not json\n'); return; }
+    if (command.message === 'policy-lost') { control.write(JSON.stringify({ type: 'permission_lost' }) + '\n'); return; }
     if (command.message === 'exit') { process.exit(17); }
     if (command.message === 'reject') {
       emit({ type: 'response', id: command.id, command: 'prompt', success: false, error: `认证失败：${process.env.FIXTURE_API_KEY}` });
+      return;
+    }
+    if (command.message === 'permission-dialog') {
+      const id = randomUUID();
+      permissionPrompts.set(id, command);
+      control.write(JSON.stringify({ type: 'permission_request', id, toolName: 'write', toolCallId: 'ui-tool', parentToolCallId: 'ui-parent', args: JSON.stringify({ path: '测试.md', content: '<script>not executable</script>' }) }) + '\n');
       return;
     }
     if (command.message.startsWith('dialog-')) {
@@ -115,17 +123,32 @@ function handle(command) {
 function ready() {
   if (process.env.FAKE_PI_SILENT) return;
   if (process.env.FAKE_PI_EXIT === 'startup') { process.exit(23); }
-  control.write(JSON.stringify({ type: 'ready', version: process.env.FAKE_PI_VERSION ?? '1.7.0', cwd: process.cwd(), sessionDir, sessionFile }) + '\n');
+  control.write(JSON.stringify({ type: 'ready', version: process.env.FAKE_PI_VERSION ?? '1.7.0', policyVersion: process.env.FAKE_PI_POLICY === 'old' ? undefined : 1, permissionMode: 'pi-default', cwd: process.cwd(), sessionDir, sessionFile }) + '\n');
 }
-if (process.env.FAKE_PI_TRUST === 'ask') {
-  control.write(JSON.stringify({ type: 'trust_request', id: 'trust-1', cwd: process.cwd() }) + '\n');
-  let trustBuffer = '';
-  control.on('data', (data) => {
-    trustBuffer += data.toString();
-    if (trustBuffer.includes('\n')) {
-      const response = JSON.parse(trustBuffer.split('\n')[0]);
+let controlBuffer = '';
+control.on('data', (data) => {
+  controlBuffer += data.toString();
+  let end;
+  while ((end = controlBuffer.indexOf('\n')) !== -1) {
+    const response = JSON.parse(controlBuffer.slice(0, end));
+    controlBuffer = controlBuffer.slice(end + 1);
+    if (response.type === 'trust_response') {
       emit({ type: 'extension_ui_request', id: 'trust-result', method: 'notify', message: `trust:${response.trusted === true}` });
       ready();
+    } else if (response.type === 'permission_answer') {
+      const prompt = permissionPrompts.get(response.id);
+      if (!prompt) continue;
+      permissionPrompts.delete(response.id);
+      control.write(JSON.stringify({ type: 'permission_dismissed', id: response.id }) + '\n');
+      emit({ type: 'extension_ui_request', id: randomUUID(), method: 'notify', message: `permission:${response.approved === true}` });
+      reply(prompt, { disposition: 'handled' });
+    } else if (response.type === 'set_permission') {
+      if (process.env.FAKE_PI_POLICY === 'silent') continue;
+      if (process.env.FAKE_PI_POLICY === 'closed') { control.destroy(); continue; }
+      const mode = process.env.FAKE_PI_POLICY === 'wrong' ? 'pi-default' : response.mode;
+      control.write(JSON.stringify({ type: 'permission_response', id: response.id, mode, success: process.env.FAKE_PI_POLICY !== 'reject' && !(process.env.FAKE_PI_POLICY === 'reject-default' && response.mode === 'pi-default') }) + '\n');
     }
-  });
-} else ready();
+  }
+});
+if (process.env.FAKE_PI_TRUST === 'ask') control.write(JSON.stringify({ type: 'trust_request', id: 'trust-1', cwd: process.cwd() }) + '\n');
+else ready();

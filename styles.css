@@ -11,6 +11,8 @@
 .pi-chat-history-open[aria-current=true] { border-color: var(--interactive-accent); }
 .pi-chat-history-name { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .pi-chat-history-open small { color: var(--text-muted); font-size: var(--font-smallest); }
+.pi-chat-permissions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: var(--font-smallest); }
+.pi-chat-permissions > span { color: var(--text-muted); }
 .pi-chat-warning { font-size: var(--font-smallest); color: var(--text-muted); }
 .pi-chat-warning summary { cursor: pointer; color: var(--text-warning); }
 .pi-chat-error { color: var(--text-error); white-space: pre-wrap; overflow-wrap: anywhere; }

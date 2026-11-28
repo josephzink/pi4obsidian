@@ -5,12 +5,13 @@ import type PiPlugin from './main';
 import { contextLabel } from './note-context';
 import { NoteMention } from './note-mention';
 import { ContextPathCard } from './context-path-card';
+import { isPermissionMode, permissionLabels, permissionModes } from './permission-policy';
 
 let nextViewId = 0;
 
 export const VIEW_TYPE = 'pi4obsidian-chat';
 const phases: Record<ChatState['phase'], string> = {
-  disconnected: '未连接', connecting: '启动中', idle: '可输入', preparing: '正在准备上下文', running: '运行中', waiting: '等待交互', stopping: '停止中', error: '连接失败', closing: '断开中', switching: '切换会话中',
+  disconnected: '未连接', connecting: '启动中', idle: '可输入', preparing: '正在准备上下文', running: '运行中', waiting: '等待交互', stopping: '停止中', error: '连接失败', closing: '断开中', switching: '切换会话中', configuring: '切换权限中',
 };
 interface EntryElements {
   row: HTMLElement;
@@ -43,6 +44,8 @@ export class ChatView extends ItemView {
   private refreshButton!: HTMLButtonElement;
   private newSessionButton!: HTMLButtonElement;
   private sessionTitle!: HTMLElement;
+  private permissionSelect!: HTMLSelectElement;
+  private permissionStatus!: HTMLElement;
   private historyKey?: string;
   private entries = new Map<string, EntryElements>();
   private dialogs = new Map<string, HTMLElement>();
@@ -80,9 +83,14 @@ export class ChatView extends ItemView {
     this.refreshButton = this.historyPanel.createEl('button', { text: '刷新列表', attr: { type: 'button' } });
     this.historyStatus = this.historyPanel.createDiv({ cls: 'pi-chat-history-status', attr: { role: 'status' } });
     this.historyList = this.historyPanel.createDiv({ cls: 'pi-chat-history-list' });
+    const permissions = this.contentEl.createDiv({ cls: 'pi-chat-permissions' });
+    permissions.createEl('label', { text: '权限模式', attr: { for: `${id}-permission` } });
+    this.permissionSelect = permissions.createEl('select', { attr: { id: `${id}-permission` } });
+    for (const mode of permissionModes) this.permissionSelect.createEl('option', { text: permissionLabels[mode], attr: { value: mode } });
+    this.permissionStatus = permissions.createSpan({ attr: { role: 'status' } });
     const warning = this.contentEl.createEl('details', { cls: 'pi-chat-warning' });
-    warning.createEl('summary', { text: 'Pi 默认权限 · Vault 不是沙箱' });
-    warning.createEl('p', { text: '点击连接将使用本机 Pi 配置。Pi 可直接修改文件、执行命令，也可能访问 Vault 之外的内容。此版本尚无只读或逐次确认模式。' });
+    warning.createEl('summary', { text: '工具级权限 · Vault 不是沙箱' });
+    warning.createEl('p', { text: '每次连接/恢复从 Pi 默认开始，不额外审批。只读仅放行 Pi 内置读取/搜索工具；逐次确认对其他工具逐次批准。受信任扩展仍可在工具调用之外执行代码；读取不限制为 Vault 内路径。这不是文件、进程或网络沙箱。Vault 信任另行决定。' });
     warning.createEl('p', { text: '会话保存到 Vault 根目录的 .pi4obsidian/sessions/。历史可能含笔记和工具输出；请检查同步和版本管理规则。TUI 专属扩展界面不受支持。' });
     this.errors = this.contentEl.createDiv({ cls: 'pi-chat-error', attr: { role: 'alert' } });
     this.contentEl.createSpan({ cls: 'pi-chat-sr-only', text: 'Pi 对话', attr: { id: `${id}-log-label` } });
@@ -115,7 +123,7 @@ export class ChatView extends ItemView {
       this.unsubscribe = this.chat.subscribe((state) => this.update(state));
     } catch (error) {
       this.showError(error);
-      for (const button of [this.connectButton, this.sendButton, this.stopButton, this.historyButton, this.newSessionButton]) button.disabled = true;
+      for (const button of [this.connectButton, this.sendButton, this.stopButton, this.historyButton, this.newSessionButton, this.permissionSelect]) button.disabled = true;
       return;
     }
     this.notePicker = new NoteMention(this.composer, inputArea, {
@@ -128,6 +136,11 @@ export class ChatView extends ItemView {
       this.historyPanel.hidden = !this.historyPanel.hidden;
       this.historyButton.setAttribute('aria-expanded', String(!this.historyPanel.hidden));
       if (!this.historyPanel.hidden) this.run(() => this.chat!.refreshSessions());
+    };
+    this.permissionSelect.onchange = () => {
+      const mode = this.permissionSelect.value;
+      this.permissionSelect.value = this.chat!.state.permissionMode;
+      if (isPermissionMode(mode)) this.run(() => this.chat!.setPermissionMode(mode));
     };
     this.refreshButton.onclick = () => this.run(() => this.chat!.refreshSessions());
     this.newSessionButton.onclick = () => this.run(async () => {
@@ -190,7 +203,12 @@ export class ChatView extends ItemView {
     this.connectButton.disabled = state.phase === 'closing';
     this.sendButton.disabled = state.phase !== 'idle';
     this.stopButton.disabled = !['preparing', 'running'].includes(state.phase) && !(state.phase === 'waiting' && state.sessionFile);
-    const contextLocked = ['preparing', 'closing', 'switching'].includes(state.phase);
+    this.permissionSelect.value = state.permissionMode;
+    this.permissionSelect.disabled = state.phase !== 'idle';
+    this.permissionStatus.textContent = state.phase === 'configuring' ? '等待 Pi 确认…'
+      : ['disconnected', 'error', 'closing'].includes(state.phase) ? '未生效 · 未连接'
+        : state.phase === 'switching' || !state.sessionFile ? '等待连接确认…' : `已生效：${permissionLabels[state.permissionMode]}`;
+    const contextLocked = ['preparing', 'closing', 'switching', 'configuring'].includes(state.phase);
     this.composer.readOnly = contextLocked;
     this.notePicker?.setDisabled(contextLocked);
     this.renderContexts(state.contexts, contextLocked);
@@ -320,13 +338,15 @@ export class ChatView extends ItemView {
     }
     const finish = (answer: DialogAnswer) => this.run(() => this.chat!.respond(dialog.id, { ...answer, remember: remember?.checked }));
     const buttons = form.createDiv({ cls: 'pi-chat-actions' });
-    buttons.createEl('button', { text: '取消', attr: { type: 'button' } }).onclick = () => finish({ cancelled: true });
+    const cancelButton = buttons.createEl('button', { text: '取消', attr: { type: 'button' } });
+    cancelButton.onclick = () => finish({ cancelled: true });
     if (dialog.method === 'confirm') {
       buttons.createEl('button', { text: '拒绝', attr: { type: 'button' } }).onclick = () => finish({ confirmed: false });
       buttons.createEl('button', { text: '允许', attr: { type: 'button' } }).onclick = () => finish({ confirmed: true });
     } else buttons.createEl('button', { text: '提交', attr: { type: 'submit' } });
     form.onsubmit = (event) => { event.preventDefault(); if (dialog.method !== 'confirm') finish({ value: field?.value ?? '' }); };
     form.onkeydown = (event) => { if (event.key === 'Escape') { event.preventDefault(); finish({ cancelled: true }); } };
-    field?.focus();
+    if (field) field.focus();
+    else if (dialog.source === 'permission') cancelButton.focus();
   }
 }

@@ -8,6 +8,7 @@ import { resolveLaunchEnvironment } from './launch-environment';
 import { contextLabel, type ContextLabel, type ContextSnapshot, type ContextSource, type DraftContext } from './note-context';
 import { historyPaths, listSessions, readSession, restoredEntries, sessionLocation, type SessionSummary } from './session-history';
 import { formatContextPrompt } from './context-prompt';
+import { APPROVAL_TIMEOUT_MS, isPermissionMode, POLICY_VERSION, type PermissionMode } from './permission-policy';
 
 export interface ChatMessage {
   id: string;
@@ -29,7 +30,7 @@ export interface ToolActivity {
 export type ChatEntry = ChatMessage | ToolActivity;
 export interface ChatDialog {
   id: string;
-  source: 'rpc' | 'trust';
+  source: 'rpc' | 'trust' | 'permission';
   method: 'select' | 'confirm' | 'input' | 'editor';
   title: string;
   message?: string;
@@ -39,8 +40,8 @@ export interface ChatDialog {
 }
 export interface DialogAnswer { cancelled?: boolean; confirmed?: boolean; value?: string; remember?: boolean }
 export interface ChatState {
-  phase: 'disconnected' | 'connecting' | 'idle' | 'preparing' | 'running' | 'waiting' | 'stopping' | 'error' | 'closing' | 'switching';
-  permissionMode: 'pi-default';
+  phase: 'disconnected' | 'connecting' | 'idle' | 'preparing' | 'running' | 'waiting' | 'stopping' | 'error' | 'closing' | 'switching' | 'configuring';
+  permissionMode: PermissionMode;
   entries: ChatEntry[];
   dialogs: ChatDialog[];
   contexts: DraftContext[];
@@ -57,6 +58,7 @@ export interface ChatOptions {
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
   contextSource?: ContextSource;
+  permissionTimeoutMs?: number;
 }
 
 export class ChatSession {
@@ -82,12 +84,14 @@ export class ChatSession {
   private opening?: symbol;
   private historyGeneration = 0;
   private historyRequest?: Promise<void>;
+  private changingPermission = false;
 
   constructor(private readonly options: ChatOptions) {}
   get state(): ChatState {
     const state = structuredClone(this.current);
     if (!['error', 'closing', 'disconnected'].includes(state.phase)) {
       if (this.stopping) state.phase = 'stopping';
+      else if (this.changingPermission) state.phase = 'configuring';
       else if (this.opening && state.phase === 'idle') state.phase = 'switching';
       else if (this.preparation) state.phase = 'preparing';
       else if (state.dialogs.length) state.phase = 'waiting';
@@ -126,6 +130,34 @@ export class ChatSession {
         }
       }
     })();
+  }
+
+  async setPermissionMode(mode: PermissionMode): Promise<void> {
+    if (!isPermissionMode(mode)) throw new Error('未知权限模式。');
+    if (this.state.phase !== 'idle' || !this.connected || !this.rpc) throw new Error('请先停止当前任务并等待空闲，再切换权限模式。');
+    if (this.current.permissionMode === mode) return;
+    const epoch = this.epoch;
+    const rpc = this.rpc;
+    this.changingPermission = true;
+    this.current.error = undefined;
+    this.emit();
+    try {
+      const state = await rpc.request('get_state');
+      if (epoch !== this.epoch) throw new Error('权限切换已取消。');
+      if (state.isStreaming || state.isCompacting || Number(state.pendingMessageCount) > 0) throw new Error('Pi 仍在运行，请先停止当前任务。');
+      const result = await rpc.request('set_permission', { mode, timeoutMs: this.options.permissionTimeoutMs ?? APPROVAL_TIMEOUT_MS });
+      if (epoch !== this.epoch) throw new Error('权限切换已取消。');
+      if (result.mode !== mode) throw new Error('Pi 未确认所选权限策略。');
+      this.current.permissionMode = mode;
+    } catch (error) {
+      // An absent/malformed acknowledgement leaves the actual policy uncertain.
+      // Disconnect rather than present a potentially more permissive connection as safe.
+      if (epoch === this.epoch) { this.fail(new Error(`权限切换失败，已断开：${this.safeError(error).message}`)); await rpc.close(); }
+      throw this.safeError(error);
+    } finally {
+      this.changingPermission = false;
+      this.emit();
+    }
   }
 
   newSession(executablePath = this.options.executablePath): Promise<void> { return this.openSession(undefined, executablePath); }
@@ -207,7 +239,20 @@ export class ChatSession {
         onEvent: (record) => { if (epoch === this.epoch) this.handleEvent(record); },
         onControl: (record) => {
           if (epoch !== this.epoch) return;
-          if (record.type === 'ready') this.readyResolve?.(record);
+          if (record.type === 'ready') {
+            if (this.readyResolve) this.readyResolve(record);
+            else this.fail(new Error('Pi 运行时已更换，权限策略不再确认；请重新连接或从列表恢复。'));
+          }
+          if (record.type === 'permission_lost') this.fail(new Error('Pi 权限策略已失效，已断开；请重新连接。'));
+          if (record.type === 'permission_request' && typeof record.id === 'string') {
+            if (this.current.permissionMode !== 'confirm' || !this.connected || this.stopping || this.changingPermission || this.current.phase === 'closing' || typeof record.args !== 'string' || typeof record.toolName !== 'string') {
+              void this.rpc?.respond({ type: 'permission_answer', id: record.id, approved: false }, true).catch((error: unknown) => this.fail(asError(error)));
+            } else this.addDialog({
+              id: record.id, source: 'permission', method: 'confirm', title: `批准工具调用：${record.toolName}`,
+              message: `调用：${String(record.toolCallId)}${record.parentToolCallId ? `\n父调用：${String(record.parentToolCallId)}` : ''}\n仅批准本次调用；超时自动拒绝。\n${record.args}`,
+            }, this.options.permissionTimeoutMs ?? APPROVAL_TIMEOUT_MS);
+          }
+          if (record.type === 'permission_dismissed' && typeof record.id === 'string') this.removeDialog(record.id, 'permission');
           if (record.type === 'trust_request' && typeof record.id === 'string') this.addDialog({
             id: record.id, source: 'trust', method: 'confirm', title: '是否信任此 Vault 的 Pi 资源？',
             message: `${String(record.cwd)}\n允许加载本地配置、Skills 与可执行扩展。拒绝只跳过受信任控制的项目资源，不限制 Pi 工具的系统权限。`,
@@ -221,6 +266,7 @@ export class ChatSession {
       this.readyReject = undefined;
       clearTimeout(this.startupTimer);
       if (typeof bridge.version !== 'string' || !/^1\.7\./.test(bridge.version)) throw new Error('当前仅验证 Pi 1.7.x RPC 协议，请使用兼容版本。');
+      if (bridge.policyVersion !== POLICY_VERSION || bridge.permissionMode !== 'pi-default') throw new Error('Pi 权限桥接不兼容。请一并更新插件与 pi-bridge.mjs 后重试。');
       if (await realpath(String(bridge.cwd)) !== cwd || await realpath(String(bridge.sessionDir)) !== this.sessionDir) throw new Error('Pi 工作目录或历史目录与当前 Vault 不符。');
       const activityVersion = this.activityVersion;
       const state = await this.rpc.request('get_state');
@@ -313,7 +359,7 @@ export class ChatSession {
 
   private checkContextEditable(): void {
     if (this.preparation) throw new Error('正在准备上下文；请先停止再修改。');
-    if (this.opening) throw new Error('正在切换会话，请等待连接完成。');
+    if (this.opening || this.changingPermission) throw new Error('正在切换会话或权限，请等待完成。');
   }
 
   async send(text: string): Promise<void> {
@@ -450,14 +496,13 @@ export class ChatSession {
     }
     if (dialog.source === 'trust') {
       await this.rpc.respond({ type: 'trust_response', id, trusted: answer.cancelled ? false : answer.confirmed === true, remember: !answer.cancelled && answer.remember === true }, true);
+    } else if (dialog.source === 'permission') {
+      await this.rpc.respond({ type: 'permission_answer', id, approved: !answer.cancelled && answer.confirmed === true }, true);
     } else {
       const response = answer.cancelled ? { cancelled: true } : dialog.method === 'confirm' ? { confirmed: answer.confirmed } : { value: answer.value };
       await this.rpc.respond({ type: 'extension_ui_response', id, ...response });
     }
-    clearTimeout(this.dialogTimers.get(id));
-    this.dialogTimers.delete(id);
-    this.current.dialogs = this.current.dialogs.filter((item) => item.id !== id);
-    this.rpc.pauseDeadlines(this.current.dialogs.length > 0);
+    this.removeDialog(id, dialog.source);
     if (!this.current.dialogs.length && this.current.phase === 'connecting' && this.readyResolve) {
       this.startupTimer = setTimeout(() => this.fail(new Error('Pi 启动超时。')), this.options.timeoutMs ?? 45_000);
     }
@@ -498,6 +543,15 @@ export class ChatSession {
     this.current.dialogs = [];
     this.interruptActivity('连接已关闭，工具结果未确认，请检查实际文件。');
     this.current.phase = 'disconnected'; this.emit();
+  }
+
+  private removeDialog(id: string, source: ChatDialog['source']): void {
+    if (!this.current.dialogs.some((dialog) => dialog.id === id && dialog.source === source)) return;
+    clearTimeout(this.dialogTimers.get(id));
+    this.dialogTimers.delete(id);
+    this.current.dialogs = this.current.dialogs.filter((dialog) => dialog.id !== id);
+    this.rpc?.pauseDeadlines(this.current.dialogs.length > 0);
+    this.emit();
   }
 
   private addDialog(dialog: ChatDialog, timeout?: number): void {
