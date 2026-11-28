@@ -168,16 +168,11 @@ export class ChatView extends ItemView {
     if (!contexts.length) return;
     const chips = this.contextList.createDiv({ cls: 'pi-chat-context-chips' });
     for (const item of contexts) {
-      const row = chips.createDiv({ cls: `pi-chat-context-chip pi-chat-context-${item.kind}` });
       const label = contextLabel(item);
-      if (item.kind === 'selection') {
-        const details = row.createEl('details');
-        details.open = true;
-        details.createEl('summary', { text: label });
-        details.createEl('pre', { text: item.text });
-      } else {
-        row.createSpan({ cls: 'pi-chat-chip-source', text: label, attr: { title: item.kind === 'directory' ? `${label} · 目录引用，Pi 按需读取` : label } });
-      }
+      const row = chips.createDiv({ cls: `pi-chat-context-chip pi-chat-context-${item.kind}`, attr: { title: label } });
+      const text = item.kind === 'selection' ? item.text.replace(/\s+/gu, ' ').trim()
+        : `${item.path.split('/').at(-1) ?? item.path}${item.kind === 'directory' ? '/' : ''}`;
+      row.createSpan({ cls: 'pi-chat-chip-source', text });
       const remove = row.createEl('button', { text: '×', attr: { type: 'button', 'aria-label': `移除 ${label}` } });
       remove.disabled = locked;
       remove.onclick = () => this.run(async () => this.chat!.removeContext(item.id));
