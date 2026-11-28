@@ -1,4 +1,5 @@
 import { ModelPicker } from '../../src/model-picker';
+import { NoteMention } from '../../src/note-mention';
 import { PermissionPicker } from '../../src/permission-picker';
 import { ModelPreferencesPanel } from '../../src/model-preferences-panel';
 import { PluginPreferences } from '../../src/plugin-preferences';
@@ -9,10 +10,17 @@ import { installDomHelpers } from '../fixtures/obsidian-ui';
 installDomHelpers();
 const panel = document.body.createDiv({ cls: 'pi4obsidian-chat browser-fixture' });
 panel.createEl('strong', { text: 'Model picker · isolated browser fixture' });
-panel.createDiv({ cls: 'pi-chat-log', text: 'No Obsidian Vault, Pi process, credentials or model requests are used.' });
+const log = panel.createDiv({ cls: 'pi-chat-log', text: 'No Obsidian Vault, Pi process, credentials or model requests are used.' });
+log.createEl('a', { text: 'Fixture link', attr: { href: '#fixture' } });
+log.createEl('details').createEl('summary', { text: 'Fixture details' });
+const history = log.createDiv({ cls: 'pi-chat-history' });
+history.createEl('button', { cls: 'pi-chat-history-open', text: 'Current', attr: { 'aria-current': 'true' } });
+history.createEl('button', { cls: 'pi-chat-history-open', text: 'Other' });
 const composer = panel.createEl('form', { cls: 'pi-chat-composer' });
 composer.onsubmit = (event) => event.preventDefault();
-composer.createEl('textarea', { attr: { rows: '4', placeholder: 'Task…' } });
+const inputArea = composer.createDiv({ cls: 'pi-chat-input-area' });
+const textarea = inputArea.createEl('textarea', { attr: { rows: '4', placeholder: 'Task…' } });
+const notes = new NoteMention(textarea, inputArea, { search: () => ['One.md', 'Two.md', 'Three.md'], choose: () => {}, error: (error) => { throw error; } });
 const actions = composer.createDiv({ cls: 'pi-chat-actions' });
 const anchor = actions.createEl('button', { attr: { type: 'button' } });
 const permission = actions.createEl('button', { attr: { type: 'button' } });
@@ -31,7 +39,7 @@ function initial(): ChatState {
 let state = initial();
 const settings = document.body.createDiv({ cls: 'model-settings-fixture' });
 const defaultModel = modelKey(state.models.current);
-const preferences = new PluginPreferences({ defaultModel, defaultEffort: 'max' }, async () => {});
+const preferences = new PluginPreferences({ visibleModels: [defaultModel], defaultModel, defaultEffort: 'max' }, async () => {});
 new ModelPreferencesPanel(settings, preferences, {
   session: () => ({
     subscribe: (listener) => { listener(initial()); return () => {}; },
@@ -73,5 +81,12 @@ const fixture = {
   width(width: number) { panel.style.width = `${width}px`; },
   open() { anchor.click(); },
   openPermissions() { permission.click(); },
+  openNotes() {
+    textarea.focus();
+    textarea.value = '@';
+    textarea.setSelectionRange(1, 1);
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+  },
+  closeNotes() { notes.reset(); textarea.value = ''; textarea.blur(); },
 };
 Object.assign(window, { pickerFixture: fixture });

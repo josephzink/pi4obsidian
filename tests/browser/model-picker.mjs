@@ -46,6 +46,8 @@ input[type=range]::-webkit-slider-thumb { width: 24px; height: 24px; }
 /* Simulate a host theme adding a visible ring when a plugin control is clicked. */
 body :is(button, select, summary, textarea, input):is(:focus, :active) { outline: 3px solid red; box-shadow: 0 0 0 3px red; border-color: red; }
 body button:hover, body textarea:focus { background: red; }
+body :is(button[role=option], .pi-chat-history-open, .pi-model-preference-option) { background: red !important; }
+body :is(button, select, summary, a, label, input) { cursor: default; }
 `;
 const html = `<!doctype html><meta charset="utf-8"><style>${theme}\n${css}</style><body><script>${bundle.outputFiles[0].text}</script>`;
 const server = createServer((request, response) => {
@@ -148,6 +150,31 @@ try {
       assert.equal(feedback.boxShadow, 'none', selector);
       assert.notEqual(feedback.borderTopColor, 'rgb(255, 0, 0)', selector);
     }
+    const choices = (selector) => evaluate(`Array.from(document.querySelectorAll(${JSON.stringify(selector)}), (el) => {
+      const { backgroundColor, cursor } = getComputedStyle(el);
+      return { selected: el.matches('[aria-selected=true], [aria-current=true]'), backgroundColor, cursor };
+    })`);
+    const assertChoices = async (selector) => {
+      const rows = await choices(selector);
+      assert(rows.some((row) => row.selected), `${selector}: missing selected fixture row`);
+      assert(rows.some((row) => !row.selected), `${selector}: missing unselected fixture row`);
+      for (const row of rows) {
+        assert.equal(row.cursor, 'pointer', selector);
+        assert.equal(row.backgroundColor === 'rgba(0, 0, 0, 0)', !row.selected, selector);
+        assert.notEqual(row.backgroundColor, 'rgb(255, 0, 0)', selector);
+      }
+    };
+    await assertChoices('.pi-chat-history-open');
+    await evaluate('pickerFixture.openNotes()');
+    await assertChoices('.pi-note-picker [role=option]');
+    await evaluate('pickerFixture.closeNotes()');
+    for (const selector of ['.pi-chat-log a', '.pi-chat-log summary', '.pi-chat-task-button', '.pi-model-default', '.pi-model-preference-provider summary', '.pi-model-preference-option', '.pi-model-preference-option input']) {
+      assert.equal(await evaluate(`getComputedStyle(document.querySelector('${selector}')).cursor`), 'pointer', selector);
+    }
+    assert.equal(await evaluate(`getComputedStyle(document.querySelector('.pi-model-preference-option:has(input:not(:checked))')).backgroundColor`), 'rgba(0, 0, 0, 0)');
+    await evaluate(`document.querySelector('.pi-chat-task-button').disabled = true`);
+    assert.equal(await evaluate(`getComputedStyle(document.querySelector('.pi-chat-task-button')).cursor`), 'default');
+    await evaluate(`document.querySelector('.pi-chat-task-button').disabled = false`);
     const composerFocus = await evaluate(`(() => {
       const composer = document.querySelector('.pi-chat-composer');
       const input = composer.querySelector('textarea');
@@ -177,7 +204,15 @@ try {
     await evaluate('pickerFixture.openPermissions()');
     const permissionCard = await cardStyle('.pi-permission-card');
     assert(permissionCard.mounted);
+    await assertChoices('.pi-permission-card [role=option]');
+    const unselectedOption = await evaluate(`(() => { const { x, y, width, height } = document.querySelector('.pi-permission-card [aria-selected=false]').getBoundingClientRect(); return { x: x + width / 2, y: y + height / 2 }; })()`);
+    await page('Input.dispatchMouseEvent', { type: 'mouseMoved', ...unselectedOption });
+    assert.equal(await evaluate(`document.querySelector('.pi-permission-card [aria-selected=false]').matches(':hover')`), true);
+    await assertChoices('.pi-permission-card [role=option]');
+    await page('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 10, y: 10 });
     await evaluate('pickerFixture.open()');
+    await assertChoices('.pi-model-card [role=option]');
+    assert.equal(await evaluate(`getComputedStyle(document.querySelector('.pi-effort-range')).cursor`), 'pointer');
     assert.equal(await evaluate(`!!document.querySelector('.pi-permission-card')`), false);
     assert.deepEqual(await cardStyle('.pi-model-card'), permissionCard, 'permission and model cards share their styling and bottom edge');
     await evaluate('pickerFixture.open()');
