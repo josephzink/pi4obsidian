@@ -154,6 +154,7 @@ it('聊天框与空白区域没有 tooltip，只有上下文标签显示路径�
 
 it('路径卡片向上浮出滚动容器，长路径安全换行且横向不越过窗口边缘', () => {
   const path = `资料/${'<img src=x onerror=alert(1)>'.repeat(10)}.md`;
+  style.textContent += '\nbody { font-size: 30px; --font-small: 30px; --font-smallest: 24px; }';
   notes.push(path);
   chat.addContextPath(path);
   const chip = root.querySelector<HTMLElement>('.pi-chat-context-chip')!;
@@ -169,6 +170,8 @@ it('路径卡片向上浮出滚动容器，长路径安全换行且横向不越�
   expect(card.getAttribute('role')).toBe('tooltip');
   expect(card.querySelector('img')).toBeNull();
   expect(getComputedStyle(card).position).toBe('fixed');
+  expect(getComputedStyle(card.querySelector('.pi-context-path-value')!).fontSize).toBe('12px');
+  expect(getComputedStyle(card.querySelector('.pi-context-path-heading')!).fontSize).toBe('11px');
   expect(Number.parseFloat(card.style.top)).toBe(388);
   expect(Number.parseFloat(card.style.left)).toBeGreaterThanOrEqual(8);
   expect(Number.parseFloat(card.style.left) + 300).toBeLessThanOrEqual(window.innerWidth - 8);

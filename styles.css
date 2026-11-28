@@ -29,9 +29,9 @@
 .pi-chat-context-chip button { flex-shrink: 0; padding: 0 4px; height: auto; box-shadow: none; border: 0; background: transparent; color: var(--text-muted); }
 .pi-chat-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 .pi-context-path-card { position: fixed; z-index: var(--layer-popover, 100); display: flex; flex-direction: column; width: max-content; max-width: min(360px, calc(100vw - 16px)); padding-bottom: 8px; box-sizing: border-box; }
-.pi-context-path-surface { min-height: 0; overflow: auto; padding: 10px 12px; background: var(--background-primary); color: var(--text-normal); border: 1px solid var(--background-modifier-border); border-radius: 8px; box-shadow: var(--shadow-s); font-size: var(--font-small); line-height: 1.5; overscroll-behavior: contain; }
-.pi-context-path-heading { color: var(--text-muted); font-size: var(--font-smallest); }
-.pi-context-path-value { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.pi-context-path-surface { min-height: 0; overflow: auto; padding: 10px 12px; background: var(--background-primary); color: var(--text-normal); border: 1px solid var(--background-modifier-border); border-radius: 8px; box-shadow: var(--shadow-s); font-size: 12px; line-height: 1.4; overscroll-behavior: contain; }
+.pi-context-path-heading { color: var(--text-muted); font-size: 11px; }
+.pi-context-path-value { font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .pi-chat-sent-context summary { cursor: pointer; }
 .pi-note-picker { position: absolute; bottom: calc(100% + 6px); left: 0; width: 100%; z-index: 20; padding: 6px; background: var(--background-primary); border: 1px solid var(--background-modifier-border); border-radius: 10px; box-shadow: var(--shadow-s); }
 .pi-note-picker[hidden] { display: none; }
