@@ -1,6 +1,6 @@
 # 右侧 Pi 面板、自动连接与并行会话标签
 
-需求与任务拆分已确认。GitHub [#8](https://github.com/josephzink/pi4obsidian/issues/8) 为父规格；#9 已由用户报告验收通过并关闭，#10 独立并行标签现已本地实现、待 Obsidian GUI 验收。#11 历史新标签恢复/聚焦去重尚未实现；本轮暂沿用当前空闲标签恢复，并拒绝另一标签持有的历史以避免双写。现有 #7 交付验收仍开放，范围不变。
+需求与任务拆分已确认。GitHub [#8](https://github.com/josephzink/pi4obsidian/issues/8) 为父规格；#9/#10 已由用户报告验收通过并关闭，#10 验收基线为 `ec4110e`，含顶部样式和默认/持久选中修正。**用户现已要求暂时停止开发**，#11 历史新标签恢复/聚焦去重尚未实现，须等待新的继续指令；当前仍在空闲标签恢复，并拒绝另一标签持有的历史以避免双写。父规格 #8 与现有 #7 交付验收仍开放，范围不变。
 
 ## 问题与方案
 
@@ -32,8 +32,8 @@
 | 任务 | 阻塞项 | 状态 |
 |---|---|---|
 | [#9 双侧入口与自动连接](https://github.com/josephzink/pi4obsidian/issues/9) | 无 | 用户验收通过，已关闭 |
-| [#10 独立并行会话标签](https://github.com/josephzink/pi4obsidian/issues/10) | #9 | 本地实现，待 GUI 验收 |
-| [#11 历史恢复与去重](https://github.com/josephzink/pi4obsidian/issues/11) | #10 | 未实现 |
+| [#10 独立并行会话标签](https://github.com/josephzink/pi4obsidian/issues/10) | #9 | 用户验收通过，已关闭 |
+| [#11 历史恢复与去重](https://github.com/josephzink/pi4obsidian/issues/11) | #10（已完成） | 未实现；用户要求暂停，勿自动开始 |
 
 #9 交付时使用 `onLayoutReady` 自动启动共享 ChatSession，以不激活/不 reveal 的原生右侧 leaf 提供面板图标；恢复的延迟加载 leaf 仍可在未进入时启动连接。入口共用进行中的视图创建，不重复连接。新的信任决定保留在会话内，失败后只显示显式重试；关闭最后一个面板仍清理会话，再打开自动创建空白会话。详见 `docs/validation/issue-9.md`，不将自动化等同于右栏原生 GUI 验收。
 
