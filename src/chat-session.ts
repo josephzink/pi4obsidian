@@ -1,0 +1,373 @@
+import { mkdir, realpath, lstat, access } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { homedir } from 'node:os';
+import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { RpcProcess, object, type WireRecord } from './rpc-process';
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant' | 'notice';
+  text: string;
+  pending?: boolean;
+}
+export interface ToolActivity {
+  id: string;
+  role: 'tool';
+  name: string;
+  args: unknown;
+  output: string;
+  status: 'running' | 'success' | 'error';
+}
+export type ChatEntry = ChatMessage | ToolActivity;
+export interface ChatDialog {
+  id: string;
+  source: 'rpc' | 'trust';
+  method: 'select' | 'confirm' | 'input' | 'editor';
+  title: string;
+  message?: string;
+  options?: string[];
+  placeholder?: string;
+  prefill?: string;
+}
+export interface DialogAnswer { cancelled?: boolean; confirmed?: boolean; value?: string; remember?: boolean }
+export interface ChatState {
+  phase: 'disconnected' | 'connecting' | 'idle' | 'running' | 'waiting' | 'stopping' | 'error' | 'closing';
+  permissionMode: 'pi-default';
+  entries: ChatEntry[];
+  dialogs: ChatDialog[];
+  sessionFile?: string;
+  error?: string;
+}
+export interface ChatOptions {
+  vaultPath: string;
+  executablePath?: string;
+  bridgePath: string;
+  env?: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+}
+
+export class ChatSession {
+  private current: ChatState = { phase: 'disconnected', permissionMode: 'pi-default', entries: [], dialogs: [] };
+  private dialogTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private listeners = new Set<(state: ChatState) => void>();
+  private rpc?: RpcProcess;
+  private readyResolve?: (record: WireRecord) => void;
+  private readyReject?: (error: Error) => void;
+  private assistant?: ChatMessage;
+  private blocks = new Map<number, string>();
+  private sessionDir = '';
+  private startupTimer?: ReturnType<typeof setTimeout>;
+  private epoch = 0;
+  private closing?: Promise<void>;
+  private connected = false;
+  private stopping = false;
+
+  constructor(private readonly options: ChatOptions) {}
+  get state(): ChatState {
+    const state = structuredClone(this.current);
+    if (!['error', 'closing', 'disconnected'].includes(state.phase)) {
+      if (this.stopping) state.phase = 'stopping';
+      else if (state.dialogs.length) state.phase = 'waiting';
+    }
+    return state;
+  }
+  subscribe(listener: (state: ChatState) => void): () => void {
+    this.listeners.add(listener);
+    listener(this.state);
+    return () => this.listeners.delete(listener);
+  }
+
+  async connect(executablePath = this.options.executablePath): Promise<void> {
+    if (!['disconnected', 'error'].includes(this.current.phase)) throw new Error('请先关闭已有 Pi 连接。');
+    const epoch = ++this.epoch;
+    this.current = { phase: 'connecting', permissionMode: 'pi-default', entries: [], dialogs: [] };
+    this.assistant = undefined;
+    this.blocks.clear();
+    this.emit();
+    let ownedRpc: RpcProcess | undefined;
+    try {
+      await this.rpc?.close();
+      const cwd = await realpath(this.options.vaultPath);
+      let directory = cwd;
+      for (const part of ['.pi4obsidian', 'sessions']) {
+        directory = join(directory, part);
+        await mkdir(directory).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'EEXIST') throw error; });
+        if ((await lstat(directory)).isSymbolicLink() || !(await lstat(directory)).isDirectory()) throw new Error('Vault 会话目录不能是符号链接或普通文件。');
+      }
+      this.sessionDir = await realpath(directory);
+      const env = this.options.env ?? process.env;
+      const executable = await findPi(executablePath, env);
+      try { await access(this.options.bridgePath, constants.R_OK); }
+      catch { throw new Error('缺少 Pi 桥接文件。请将构建产物的全部文件复制到插件目录。'); }
+      if (epoch !== this.epoch) throw new Error('连接已取消。');
+      const ready = new Promise<WireRecord>((resolveReady, rejectReady) => {
+        this.readyResolve = resolveReady;
+        this.readyReject = rejectReady;
+        this.startupTimer = setTimeout(() => this.fail(new Error('Pi 启动超时。请确认使用兼容的 Pi 1.7.x 和插件桥接文件。')), this.options.timeoutMs ?? 45_000);
+      });
+      // Keep an early spawn exception from leaving a separate unhandled readiness rejection.
+      void ready.catch(() => {});
+      this.rpc = ownedRpc = new RpcProcess({
+        executable, args: ['--mode', 'rpc', '--session-dir', this.sessionDir, '--extension', this.options.bridgePath], cwd, env,
+        timeoutMs: this.options.timeoutMs ?? 45_000,
+        onEvent: (record) => { if (epoch === this.epoch) this.handleEvent(record); },
+        onControl: (record) => {
+          if (epoch !== this.epoch) return;
+          if (record.type === 'ready') this.readyResolve?.(record);
+          if (record.type === 'trust_request' && typeof record.id === 'string') this.addDialog({
+            id: record.id, source: 'trust', method: 'confirm', title: '是否信任此 Vault 的 Pi 资源？',
+            message: `${String(record.cwd)}\n允许加载本地配置、Skills 与可执行扩展。拒绝只跳过受信任控制的项目资源，不限制 Pi 工具的系统权限。`,
+          });
+        },
+        onError: (error) => { if (epoch === this.epoch) this.fail(error); },
+      });
+      this.rpc.start();
+      const bridge = await ready;
+      this.readyResolve = undefined;
+      this.readyReject = undefined;
+      clearTimeout(this.startupTimer);
+      if (typeof bridge.version !== 'string' || !/^1\.7\./.test(bridge.version)) throw new Error('当前仅验证 Pi 1.7.x RPC 协议，请使用兼容版本。');
+      if (await realpath(String(bridge.cwd)) !== cwd || await realpath(String(bridge.sessionDir)) !== this.sessionDir) throw new Error('Pi 工作目录或历史目录与当前 Vault 不符。');
+      const state = await this.rpc.request('get_state');
+      const sessionFile = await this.checkSessionFile(state.sessionFile);
+      if (!state.model) throw new Error('Pi 没有可用模型。请先在终端登录并配置模型，再重新连接。');
+      if (epoch !== this.epoch) throw new Error('连接已取消。');
+      this.current.sessionFile = sessionFile;
+      this.connected = true;
+      this.current.phase = state.isStreaming ? 'running' : 'idle';
+      this.emit();
+    } catch (error) {
+      if (epoch === this.epoch) this.fail(asError(error));
+      await ownedRpc?.close();
+      throw this.safeError(error);
+    }
+  }
+
+  async send(text: string): Promise<void> {
+    if (this.state.phase !== 'idle' || !this.rpc) throw new Error('Pi 尚未空闲，请先连接或停止当前任务。');
+    if (!text.trim()) return;
+    const epoch = this.epoch;
+    this.current.entries.push({ id: randomUUID(), role: 'user', text });
+    this.current.phase = 'running';
+    this.current.error = undefined;
+    this.emit();
+    try {
+      const response = await this.rpc.request('prompt', { message: text });
+      if (epoch !== this.epoch) return;
+      if (response.disposition === 'handled') {
+        const state = await this.rpc.request('get_state');
+        if (epoch !== this.epoch) return;
+        this.current.phase = state.isStreaming || state.isCompacting ? 'running' : 'idle';
+        this.emit();
+      }
+    } catch (error) {
+      if (epoch !== this.epoch) return;
+      if (!['error', 'closing', 'disconnected'].includes(this.current.phase)) this.current.phase = 'idle';
+      const safe = this.safeError(error);
+      this.current.error = safe.message;
+      this.emit();
+      throw safe;
+    }
+  }
+
+  async stop(): Promise<void> {
+    if (!this.rpc || !this.connected || !['running', 'waiting'].includes(this.state.phase)) return;
+    const epoch = this.epoch;
+    const rpc = this.rpc;
+    this.stopping = true;
+    this.current.phase = 'stopping'; this.emit();
+    try {
+      await this.cancelDialogs();
+      await rpc.request('clear_queue');
+      await rpc.request('abort');
+    } catch (error) {
+      if (epoch === this.epoch) { this.fail(this.safeError(error)); await rpc.close(); throw this.safeError(error); }
+    } finally {
+      this.stopping = false;
+      if (epoch === this.epoch && !['error', 'closing', 'disconnected'].includes(this.current.phase)) this.current.phase = 'idle';
+      this.emit();
+    }
+  }
+
+  async respond(id: string, answer: DialogAnswer): Promise<void> {
+    const dialog = this.current.dialogs.find((item) => item.id === id);
+    if (!dialog || !this.rpc) return;
+    if (!answer.cancelled) {
+      if (dialog.method === 'confirm' && typeof answer.confirmed !== 'boolean') throw new Error('需要明确确认或拒绝。');
+      if (dialog.method !== 'confirm' && typeof answer.value !== 'string') throw new Error('需要输入或取消。');
+      if (dialog.method === 'select' && !dialog.options?.includes(answer.value!)) throw new Error('选项无效。');
+    }
+    if (dialog.source === 'trust') {
+      await this.rpc.respond({ type: 'trust_response', id, trusted: answer.cancelled ? false : answer.confirmed === true, remember: !answer.cancelled && answer.remember === true }, true);
+    } else {
+      const response = answer.cancelled ? { cancelled: true } : dialog.method === 'confirm' ? { confirmed: answer.confirmed } : { value: answer.value };
+      await this.rpc.respond({ type: 'extension_ui_response', id, ...response });
+    }
+    clearTimeout(this.dialogTimers.get(id));
+    this.dialogTimers.delete(id);
+    this.current.dialogs = this.current.dialogs.filter((item) => item.id !== id);
+    this.rpc.pauseDeadlines(this.current.dialogs.length > 0);
+    if (!this.current.dialogs.length && this.current.phase === 'connecting' && this.readyResolve) {
+      this.startupTimer = setTimeout(() => this.fail(new Error('Pi 启动超时。')), this.options.timeoutMs ?? 45_000);
+    }
+    this.emit();
+  }
+
+  close(): Promise<void> {
+    if (this.closing) return this.closing;
+    ++this.epoch;
+    this.current.phase = 'closing'; this.emit();
+    clearTimeout(this.startupTimer);
+    this.readyReject?.(new Error('Pi 连接已关闭。'));
+    return this.closing = this.shutdown().finally(() => { this.closing = undefined; });
+  }
+
+  private async shutdown(): Promise<void> {
+    const rpc = this.rpc;
+    const deadline = setTimeout(() => { void rpc?.close(); }, 1_500);
+    try {
+      await this.cancelDialogs();
+      if (this.connected && rpc) {
+        await rpc.request('clear_queue');
+        await rpc.request('abort');
+      }
+    } catch { /* Closing is bounded; the process is terminated if it cannot cooperate. */ }
+    finally { clearTimeout(deadline); }
+    await rpc?.close();
+    this.connected = false;
+    for (const timer of this.dialogTimers.values()) clearTimeout(timer);
+    this.dialogTimers.clear();
+    this.current.dialogs = [];
+    this.interruptActivity('连接已关闭，工具结果未确认，请检查实际文件。');
+    this.current.phase = 'disconnected'; this.emit();
+  }
+
+  private async checkSessionFile(file: unknown): Promise<string> {
+    if (typeof file !== 'string' || dirname(resolve(file)) !== this.sessionDir) throw new Error('Pi 会话不在当前 Vault 的历史目录内。');
+    try { if ((await lstat(file)).isSymbolicLink()) throw new Error('会话文件不能是符号链接。'); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    return file;
+  }
+
+  private addDialog(dialog: ChatDialog, timeout?: number): void {
+    if (this.current.dialogs.some((item) => item.id === dialog.id)) return;
+    clearTimeout(this.startupTimer);
+    this.current.dialogs.push(dialog);
+    this.rpc?.pauseDeadlines(true);
+    if (timeout && Number.isFinite(timeout) && timeout > 0) this.dialogTimers.set(dialog.id, setTimeout(() => {
+      void this.respond(dialog.id, { cancelled: true }).catch((error: unknown) => this.fail(asError(error)));
+    }, timeout));
+    this.emit();
+  }
+
+  private async cancelDialogs(): Promise<void> {
+    await Promise.all(this.current.dialogs.map((dialog) => this.respond(dialog.id, { cancelled: true }).catch(() => {})));
+  }
+
+  private handleEvent(record: WireRecord): void {
+    if (record.type === 'extension_ui_request') {
+      if (record.method === 'notify' && typeof record.message === 'string') {
+        this.current.entries.push({ id: randomUUID(), role: 'notice', text: record.message });
+      } else if (['select', 'confirm', 'input', 'editor'].includes(String(record.method)) && typeof record.id === 'string') {
+        this.addDialog({
+          id: record.id, source: 'rpc', method: record.method as ChatDialog['method'], title: String(record.title ?? 'Pi'),
+          message: typeof record.message === 'string' ? record.message : undefined,
+          options: Array.isArray(record.options) ? record.options.filter((item): item is string => typeof item === 'string') : undefined,
+          placeholder: typeof record.placeholder === 'string' ? record.placeholder : undefined,
+          prefill: typeof record.prefill === 'string' ? record.prefill : undefined,
+        }, typeof record.timeout === 'number' ? record.timeout : undefined);
+      }
+      this.emit(); return;
+    }
+    const message = object(record.message);
+    if (record.type === 'agent_start') {
+      this.current.phase = 'running';
+      this.current.error = undefined;
+    }
+    if (record.type === 'message_start' && message.role === 'assistant') {
+      this.assistant = { id: randomUUID(), role: 'assistant', text: '', pending: true };
+      this.blocks.clear();
+      this.current.entries.push(this.assistant);
+    }
+    if (record.type === 'message_update' && this.assistant) {
+      const update = object(record.assistantMessageEvent);
+      const index = typeof update.contentIndex === 'number' ? update.contentIndex : 0;
+      if (update.type === 'text_delta' && typeof update.delta === 'string') this.blocks.set(index, (this.blocks.get(index) ?? '') + update.delta);
+      if (update.type === 'text_end' && typeof update.content === 'string') this.blocks.set(index, update.content);
+      this.assistant.text = [...this.blocks].sort(([a], [b]) => a - b).map(([, text]) => text).join('\n');
+    }
+    if (record.type === 'message_end' && message.role === 'assistant' && this.assistant) {
+      this.assistant.text = textContent(message.content);
+      this.assistant.pending = false;
+      if (typeof message.errorMessage === 'string') this.current.error = this.safeError(new Error(message.errorMessage)).message;
+      this.assistant = undefined;
+    }
+    if (record.type === 'tool_execution_start' && typeof record.toolCallId === 'string') {
+      this.current.entries.push({ id: record.toolCallId, role: 'tool', name: String(record.toolName ?? 'tool'), args: record.args, output: '', status: 'running' });
+    }
+    if (record.type === 'tool_execution_update' || record.type === 'tool_execution_end') {
+      const tool = this.current.entries.find((entry): entry is ToolActivity => entry.role === 'tool' && entry.id === record.toolCallId);
+      if (tool) {
+        const result = object(record.type === 'tool_execution_end' ? record.result : record.partialResult);
+        tool.output = textContent(result.content);
+        if (record.type === 'tool_execution_end') tool.status = record.isError ? 'error' : 'success';
+      }
+    }
+    if (record.type === 'agent_settled') this.current.phase = 'idle';
+    this.emit();
+  }
+
+  private fail(error: Error): void {
+    this.connected = false;
+    clearTimeout(this.startupTimer);
+    for (const timer of this.dialogTimers.values()) clearTimeout(timer);
+    this.dialogTimers.clear();
+    this.current.dialogs = [];
+    this.readyReject?.(this.safeError(error));
+    this.readyReject = undefined;
+    this.readyResolve = undefined;
+    this.current.error = this.safeError(error).message;
+    this.interruptActivity('Pi 连接中断，工具结果未确认。');
+    this.current.phase = 'error';
+    this.emit();
+    void this.rpc?.close();
+  }
+  private interruptActivity(reason: string): void {
+    for (const entry of this.current.entries) {
+      if (entry.role === 'tool' && entry.status === 'running') {
+        entry.status = 'error';
+        entry.output = [entry.output, reason].filter(Boolean).join('\n');
+      } else if (entry.role === 'assistant') entry.pending = false;
+    }
+    this.assistant = undefined;
+  }
+  private safeError(error: unknown): Error {
+    let text = asError(error).message;
+    for (const [key, value] of Object.entries(this.options.env ?? process.env)) {
+      if (/(key|token|secret|password|credential)/i.test(key) && value && value.length >= 6) text = text.replaceAll(value, '[已隐藏]');
+    }
+    text = text.replace(/\bBearer\s+[^\s,;]+/gi, 'Bearer [已隐藏]').replace(/\bsk-[\w-]{10,}/g, '[已隐藏]');
+    return new Error(text.slice(0, 4_000));
+  }
+  private emit(): void { for (const listener of this.listeners) listener(this.state); }
+}
+
+function asError(error: unknown): Error { return error instanceof Error ? error : new Error('Pi 操作失败。'); }
+function textContent(content: unknown): string {
+  if (typeof content === 'string') return content;
+  return Array.isArray(content) ? content.filter((part) => object(part).type === 'text').map((part) => String(object(part).text ?? '')).join('\n') : '';
+}
+async function findPi(configured: string | undefined, env: NodeJS.ProcessEnv): Promise<string> {
+  const home = env.HOME ?? homedir();
+  const path = configured?.trim().replace(/^~(?=\/)/, home);
+  if (path && !isAbsolute(path)) throw new Error('请在设置中填写 Pi 可执行文件的绝对路径，不要填写 shell 命令。');
+  const candidates = path ? [path] : [
+    ...(env.PATH ?? '').split(delimiter).filter(isAbsolute).map((dir) => join(dir, 'pi')),
+    join(home, '.pi', 'agent', 'bin', 'pi'), '/opt/homebrew/bin/pi', '/usr/local/bin/pi',
+  ];
+  for (const candidate of candidates) {
+    try { await access(candidate, constants.X_OK); return candidate; } catch { /* Try next executable, never invoke a shell. */ }
+  }
+  throw new Error('找不到 Pi。请自行安装并登录 Pi，然后在插件设置中指定可执行文件的绝对路径。');
+}

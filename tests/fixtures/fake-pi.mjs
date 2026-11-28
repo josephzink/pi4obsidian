@@ -1,0 +1,117 @@
+#!/usr/bin/env node
+// A separate, controllable RPC executable: never loads Pi credentials or a model.
+import { appendFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { Socket } from 'node:net';
+import { randomUUID } from 'node:crypto';
+
+const args = process.argv.slice(2);
+const sessionDir = args[args.indexOf('--session-dir') + 1];
+const sessionFile = join(sessionDir, `${randomUUID()}.jsonl`);
+const control = new Socket({ fd: 3, readable: true, writable: true });
+const text = '你好 🌱\u2028第二行\u2029[[日常笔记]]';
+let saved = false;
+let busy = false;
+let cleared = false;
+const dialogs = new Map();
+const record = (message) => JSON.stringify(message) + '\r\n';
+const emit = (message) => process.stdout.write(record(message));
+const reply = (command, data = {}) => emit({ type: 'response', id: command.id, command: command.type, success: true, data });
+let buffer = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  buffer += chunk;
+  let index;
+  while ((index = buffer.indexOf('\n')) !== -1) {
+    const line = buffer.slice(0, index);
+    buffer = buffer.slice(index + 1);
+    if (line.trim()) handle(JSON.parse(line));
+  }
+});
+process.stdin.on('end', () => {
+  if (busy) appendFileSync(join(process.cwd(), 'ORPHANED_TASK'), 'task was not aborted');
+  control.destroy(); process.exit(0);
+});
+
+function handle(command) {
+  if (command.type === 'get_state') {
+    reply(command, { sessionFile: process.env.FAKE_PI_SESSION === 'outside' ? join(process.cwd(), 'other-session.jsonl') : sessionFile, sessionId: 'fixture-session', model: { provider: 'fixture', id: 'offline' }, isStreaming: busy });
+  } else if (command.type === 'prompt') {
+    if (command.message === 'invalid-json') { process.stdout.write('not json\n'); return; }
+    if (command.message === 'exit') { process.exit(17); }
+    if (command.message === 'reject') {
+      emit({ type: 'response', id: command.id, command: 'prompt', success: false, error: `认证失败：${process.env.FIXTURE_API_KEY}` });
+      return;
+    }
+    if (command.message.startsWith('dialog-')) {
+      const method = command.message.slice(7);
+      const id = `dialog-${randomUUID()}`;
+      dialogs.set(id, command);
+      emit({ type: 'extension_ui_request', id, method: method === 'timeout' ? 'confirm' : method, timeout: method === 'timeout' ? 60 : undefined, title: '测试交互', options: ['甲', '乙'], prefill: '原文\n第二行' });
+      return;
+    }
+    if (!saved) {
+      appendFileSync(sessionFile, JSON.stringify({ type: 'session', version: 3, id: 'fixture-session', timestamp: new Date().toISOString(), cwd: process.cwd() }) + '\n');
+      saved = true;
+    }
+    appendFileSync(sessionFile, JSON.stringify({ type: 'message', id: randomUUID(), parentId: null, message: { role: 'user', content: command.message } }) + '\n');
+    reply(command, { disposition: 'started' });
+    emit({ type: 'agent_start' });
+    if (command.message === 'hold' || command.message === 'hold-exit') {
+      busy = true;
+      emit({ type: 'tool_execution_start', toolCallId: 'read-1', toolName: 'read', args: { path: '笔记.md' } });
+      emit({ type: 'tool_execution_update', toolCallId: 'read-1', toolName: 'read', partialResult: { content: [{ type: 'text', text: '读取中' }] } });
+      emit({ type: 'agent_end', willRetry: true });
+      if (command.message === 'hold-exit') setTimeout(() => process.exit(17), 20);
+      return;
+    }
+    emit({ type: 'message_start', message: { role: 'assistant', content: [] } });
+    // Split inside multi-byte UTF-8, and include Unicode separators inside JSON.
+    const bytes = Buffer.from(record({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: text } }));
+    const split = bytes.indexOf(Buffer.from('你')) + 1;
+    process.stdout.write(bytes.subarray(0, split));
+    setTimeout(() => {
+      process.stdout.write(bytes.subarray(split));
+      emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text }], stopReason: 'stop' } });
+      emit({ type: 'agent_end', messages: [], willRetry: false });
+      emit({ type: 'agent_settled', aborted: false });
+    }, 15);
+  } else if (command.type === 'extension_ui_response') {
+    const prompt = dialogs.get(command.id);
+    dialogs.delete(command.id);
+    if (!prompt) return;
+    const answer = command.cancelled ? 'cancelled' : command.confirmed ?? command.value;
+    emit({ type: 'extension_ui_request', id: 'dialog-result', method: 'notify', message: `answer:${answer}` });
+    reply(prompt, { disposition: 'handled' });
+  } else if (command.type === 'clear_queue') {
+    cleared = true;
+    reply(command, { steering: [], followUp: [] });
+  } else if (command.type === 'abort') {
+    if (!cleared) { emit({ type: 'response', id: command.id, command: 'abort', success: false, error: '队列未清理' }); return; }
+    const wasBusy = busy;
+    busy = false;
+    emit({ type: 'tool_execution_end', toolCallId: 'read-1', toolName: 'read', result: { content: [{ type: 'text', text: '已停止' }] }, isError: true });
+    emit({ type: 'agent_settled', aborted: true });
+    if (wasBusy) setTimeout(() => reply(command), 120);
+    else reply(command);
+  } else {
+    reply(command);
+  }
+}
+function ready() {
+  if (process.env.FAKE_PI_SILENT) return;
+  if (process.env.FAKE_PI_EXIT === 'startup') { process.exit(23); }
+  control.write(JSON.stringify({ type: 'ready', version: process.env.FAKE_PI_VERSION ?? '1.7.0', cwd: process.cwd(), sessionDir, sessionFile }) + '\n');
+}
+if (process.env.FAKE_PI_TRUST === 'ask') {
+  control.write(JSON.stringify({ type: 'trust_request', id: 'trust-1', cwd: process.cwd() }) + '\n');
+  let trustBuffer = '';
+  control.on('data', (data) => {
+    trustBuffer += data.toString();
+    if (trustBuffer.includes('\n')) {
+      const response = JSON.parse(trustBuffer.split('\n')[0]);
+      emit({ type: 'extension_ui_request', id: 'trust-result', method: 'notify', message: `trust:${response.trusted === true}` });
+      ready();
+    }
+  });
+} else ready();

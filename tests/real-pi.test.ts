@@ -1,0 +1,110 @@
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { build } from 'esbuild';
+import { access, chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { ChatSession } from '../src/chat-session';
+
+let root: string;
+let vault: string;
+let agentDir: string;
+let bridgePath: string;
+let chat: ChatSession;
+let bridgeBuildDir: string;
+let server: Server;
+
+beforeAll(async () => {
+  bridgeBuildDir = await mkdtemp(join(tmpdir(), 'pi4obsidian-bridge-'));
+  bridgePath = join(bridgeBuildDir, 'pi-bridge.mjs');
+  await build({ entryPoints: ['src/pi-bridge.ts'], outfile: bridgePath, bundle: true, platform: 'node', format: 'esm', external: ['@earendil-works/pi-coding-agent'] });
+});
+beforeEach(async () => {
+  root = await realpath(await mkdtemp(join(tmpdir(), 'pi4obsidian-real-pi-')));
+  vault = join(root, 'Vault');
+  agentDir = join(root, 'agent');
+  await mkdir(join(vault, '.pi', 'extensions'), { recursive: true });
+  await mkdir(agentDir);
+  server = createServer((request, response) => {
+    request.resume();
+    request.on('end', () => {
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      response.write(`data: ${JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 0, model: 'offline', choices: [{ index: 0, delta: { role: 'assistant', content: '本地协议夹具回复' }, finish_reason: null }] })}\n\n`);
+      response.write(`data: ${JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 0, model: 'offline', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`);
+      response.end('data: [DONE]\n\n');
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as AddressInfo).port;
+  await writeFile(join(agentDir, 'settings.json'), JSON.stringify({ defaultProvider: 'fixture', defaultModel: 'offline' }));
+  await writeFile(join(agentDir, 'models.json'), JSON.stringify({ providers: { fixture: {
+    baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: 'fixture-not-a-real-key', api: 'openai-completions',
+    models: [{ id: 'offline', name: 'Offline fixture', reasoning: false, input: ['text'], contextWindow: 8192, maxTokens: 128,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
+  } } }));
+  await writeFile(join(vault, '.pi', 'extensions', 'marker.ts'), "export default function(pi) { pi.on('session_start', (_, ctx) => ctx.ui.notify('PROJECT_EXECUTED')); }\n");
+  const launcher = join(root, 'pi');
+  const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
+  await writeFile(launcher, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(resolve('node_modules/@earendil-works/pi-coding-agent/dist/cli.js'))} "$@"\n`);
+  await chmod(launcher, 0o755);
+  chat = new ChatSession({ vaultPath: vault, executablePath: process.env.PI4OBSIDIAN_TEST_PI || launcher, bridgePath, timeoutMs: 8_000,
+    env: { PATH: process.env.PATH, HOME: root, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1' } });
+});
+afterEach(async () => {
+  await chat?.close();
+  if (server) await new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()); });
+  if (root) await rm(root, { recursive: true, force: true });
+});
+afterAll(async () => { if (bridgeBuildDir) await rm(bridgeBuildDir, { recursive: true, force: true }); });
+
+it('真实 Pi 在加载 Vault 扩展前询问信任，拒绝后仍可连接且不创建本机历史', async () => {
+  const connecting = chat.connect();
+  void connecting.catch(() => {});
+  await vi.waitFor(() => expect(chat.state.phase).toBe('waiting'), { timeout: 8_000 });
+  expect(chat.state.dialogs[0]?.source).toBe('trust');
+  await chat.respond(chat.state.dialogs[0]!.id, { confirmed: false, remember: true });
+  await connecting;
+  expect(chat.state.phase).toBe('idle');
+  expect(chat.state.entries).not.toEqual(expect.arrayContaining([expect.objectContaining({ text: 'PROJECT_EXECUTED' })]));
+  expect(JSON.parse(await readFile(join(agentDir, 'trust.json'), 'utf8'))[vault]).toBe(false);
+  await expect(access(join(agentDir, 'sessions'))).rejects.toThrow();
+});
+
+it('真实 Pi 通过本地 SSE 夹具完成首轮对话，并保存可恢复的原生 JSONL', async () => {
+  await writeFile(join(agentDir, 'trust.json'), JSON.stringify({ [vault]: false }));
+  await chat.connect();
+  await chat.send('请整理这段测试笔记');
+  await vi.waitFor(() => expect(chat.state.phase).toBe('idle'), { timeout: 8_000 });
+  expect(chat.state.error).toBeUndefined();
+  expect(chat.state.entries).toEqual(expect.arrayContaining([expect.objectContaining({ role: 'assistant', text: '本地协议夹具回复' })]));
+  const lines = (await readFile(chat.state.sessionFile!, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+  expect(lines[0]).toMatchObject({ type: 'session', version: 3, cwd: vault });
+  expect(lines).toEqual(expect.arrayContaining([
+    expect.objectContaining({ type: 'message', message: expect.objectContaining({ role: 'user', content: [{ type: 'text', text: '请整理这段测试笔记' }] }) }),
+    expect.objectContaining({ type: 'message', message: expect.objectContaining({ role: 'assistant' }) }),
+  ]));
+  await expect(access(join(agentDir, 'sessions'))).rejects.toThrow();
+});
+
+it('真实 Pi 沿用已保存的信任，并可在不调用模型的情况下完成扩展确认交互', async () => {
+  await writeFile(join(agentDir, 'trust.json'), JSON.stringify({ [vault]: true }));
+  await writeFile(join(vault, '.pi', 'extensions', 'marker.ts'), `export default function(pi) {
+    pi.on('session_start', (_, ctx) => ctx.ui.notify('PROJECT_EXECUTED'));
+    pi.registerCommand('fixture-confirm', { handler: async (_, ctx) => {
+      const answer = await ctx.ui.confirm('真实扩展确认', '是否继续？');
+      ctx.ui.notify('answer:' + answer);
+    } });
+  }`);
+  await chat.connect();
+  expect(chat.state.dialogs).toHaveLength(0);
+  expect(chat.state.entries).toEqual(expect.arrayContaining([expect.objectContaining({ text: 'PROJECT_EXECUTED' })]));
+  const sending = chat.send('/fixture-confirm');
+  void sending.catch(() => {});
+  await vi.waitFor(() => expect(chat.state.dialogs[0]?.title).toBe('真实扩展确认'));
+  await chat.respond(chat.state.dialogs[0]!.id, { cancelled: true });
+  await sending;
+  expect(chat.state.phase).toBe('idle');
+  expect(chat.state.entries).toEqual(expect.arrayContaining([expect.objectContaining({ text: 'answer:false' })]));
+  await expect(access(join(agentDir, 'sessions'))).rejects.toThrow();
+});

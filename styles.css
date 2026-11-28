@@ -1,0 +1,24 @@
+.pi4obsidian-chat { display: flex; flex-direction: column; height: 100%; gap: 10px; padding: 12px; }
+.pi-chat-header, .pi-chat-actions { display: flex; align-items: center; gap: 8px; }
+.pi-chat-header > span { flex: 1; color: var(--text-muted); }
+.pi-chat-warning { font-size: var(--font-smallest); color: var(--text-muted); }
+.pi-chat-warning summary { cursor: pointer; color: var(--text-warning); }
+.pi-chat-error { color: var(--text-error); white-space: pre-wrap; overflow-wrap: anywhere; }
+.pi-chat-error:empty { display: none; }
+.pi-chat-log { flex: 1; min-height: 0; overflow-y: auto; overflow-wrap: anywhere; }
+.pi-chat-entry { margin: 0 0 12px; padding: 10px; background: var(--background-secondary); border-radius: 8px; }
+.pi-chat-entry > strong { display: block; color: var(--text-muted); font-size: var(--font-smallest); margin-bottom: 6px; }
+.pi-chat-entry p:first-child { margin-top: 0; }
+.pi-chat-entry p:last-child { margin-bottom: 0; }
+.pi-chat-entry pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.pi-chat-tool summary { cursor: pointer; font-size: var(--font-small); }
+.pi-chat-tool-output { white-space: pre-wrap; font-family: var(--font-monospace); font-size: var(--font-smallest); }
+.pi-chat-notice { border-left: 2px solid var(--interactive-accent); }
+.pi-chat-composer, .pi-chat-dialog { display: flex; flex-direction: column; gap: 8px; }
+.pi-chat-composer textarea, .pi-chat-dialog textarea, .pi-chat-dialog input[type=text], .pi-chat-dialog select { width: 100%; }
+.pi-chat-composer textarea { resize: vertical; min-height: 70px; }
+.pi-chat-actions { justify-content: flex-end; }
+.pi-chat-dialogs { overflow-y: auto; max-height: 45%; }
+.pi-chat-dialog { padding: 12px; margin-bottom: 8px; border: 1px solid var(--interactive-accent); border-radius: 8px; }
+.pi-chat-dialog p { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
+.pi-chat-dialog label { display: flex; align-items: center; gap: 6px; font-size: var(--font-smallest); }

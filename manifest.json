@@ -1,0 +1,10 @@
+{
+  "id": "pi4obsidian",
+  "name": "Pi for Obsidian",
+  "version": "0.1.0",
+  "minAppVersion": "1.5.0",
+  "description": "Use your existing Pi CLI agent in an Obsidian sidebar.",
+  "author": "Joseph Zink",
+  "authorUrl": "https://github.com/josephzink",
+  "isDesktopOnly": true
+}

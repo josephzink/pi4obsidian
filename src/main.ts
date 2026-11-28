@@ -1,0 +1,60 @@
+import { FileSystemAdapter, Plugin, PluginSettingTab, Setting, type App, type WorkspaceLeaf } from 'obsidian';
+import { join, resolve } from 'node:path';
+import { ChatSession } from './chat-session';
+import { ChatView, VIEW_TYPE } from './chat-view';
+
+export default class PiPlugin extends Plugin {
+  piPath = '';
+  private chat?: ChatSession;
+  private views = new Set<ChatView>();
+
+  async onload(): Promise<void> {
+    const saved: unknown = await this.loadData();
+    if (saved && typeof saved === 'object' && 'piPath' in saved && typeof saved.piPath === 'string') this.piPath = saved.piPath;
+    this.registerView(VIEW_TYPE, (leaf: WorkspaceLeaf) => new ChatView(leaf, this));
+    this.addRibbonIcon('message-square', 'Open Pi chat', () => { void this.openChat(); });
+    this.addCommand({ id: 'open-chat', name: 'Open chat', callback: () => { void this.openChat(); } });
+    this.addSettingTab(new PiSettingsTab(this.app, this));
+  }
+
+  acquire(view: ChatView): ChatSession {
+    if (!(this.app.vault.adapter instanceof FileSystemAdapter)) throw new Error('Pi 仅支持本地文件系统上的桌面 Vault。');
+    this.views.add(view);
+    this.chat ??= new ChatSession({
+      vaultPath: this.app.vault.adapter.getBasePath(),
+      bridgePath: resolve(this.app.vault.adapter.getBasePath(), this.manifest.dir ?? join(this.app.vault.configDir, 'plugins', this.manifest.id), 'pi-bridge.mjs'),
+    });
+    return this.chat;
+  }
+
+  async release(view: ChatView): Promise<void> {
+    this.views.delete(view);
+    if (this.views.size === 0) await this.chat?.close();
+  }
+
+  onunload(): void { void this.chat?.close(); }
+
+  private async openChat(): Promise<void> {
+    const existing = this.app.workspace.getLeavesOfType(VIEW_TYPE)[0];
+    const leaf = existing ?? this.app.workspace.getRightLeaf(false);
+    if (!leaf) return;
+    if (!existing) await leaf.setViewState({ type: VIEW_TYPE, active: true });
+    await this.app.workspace.revealLeaf(leaf);
+  }
+}
+
+class PiSettingsTab extends PluginSettingTab {
+  constructor(app: App, private readonly plugin: PiPlugin) { super(app, plugin); }
+  display(): void {
+    this.containerEl.empty();
+    this.containerEl.createEl('h2', { text: 'Pi for Obsidian' });
+    new Setting(this.containerEl)
+      .setName('Pi executable')
+      .setDesc('留空自动查找，或填写 Pi 启动程序的绝对路径。更改在下次连接时生效；安装和登录请在终端完成。')
+      .addText((input) => input.setPlaceholder('~/.pi/agent/bin/pi').setValue(this.plugin.piPath).onChange(async (value) => {
+        this.plugin.piPath = value;
+        await this.plugin.saveData({ piPath: value });
+      }));
+    this.containerEl.createEl('p', { text: '本切片使用 Pi 默认权限，未提供只读或逐次确认。工具权限不是系统沙箱。当前协议验证范围：Pi 1.7.x（实测 1.7.0）。' });
+  }
+}
