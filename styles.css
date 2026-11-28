@@ -11,8 +11,12 @@
 .pi-chat-history-open[aria-current=true] { border-color: var(--interactive-accent); }
 .pi-chat-history-name { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .pi-chat-history-open small { color: var(--text-muted); font-size: var(--font-smallest); }
-.pi-chat-model-trigger { display: inline-flex; flex: 0 1 auto; align-items: baseline; justify-content: flex-start; gap: 6px; width: auto; max-width: 100%; min-width: 0; margin-right: auto; padding: 4px 6px; height: auto; border: 0; box-shadow: none; background: transparent; }
-.pi-chat-model-trigger::after { content: '⌄'; flex-shrink: 0; color: var(--text-muted); font-size: 10px; }
+.pi-chat-actions { --pi-chat-control-height: var(--input-height, 32px); }
+.pi-chat-actions :is(.pi-chat-model-trigger, .pi-chat-task-button, .pi-chat-permissions > select) { box-sizing: border-box; height: var(--pi-chat-control-height); border-radius: var(--input-radius, 6px); }
+.pi-chat-actions :is(.pi-chat-model-trigger, .pi-chat-permissions > select) { border: 0; box-shadow: none; background: transparent; color: var(--text-normal); }
+.pi-chat-actions :is(.pi-chat-model-trigger, .pi-chat-permissions > select):hover:not(:disabled) { background: var(--background-modifier-hover, var(--background-secondary)); }
+.pi-chat-model-trigger { display: inline-flex; flex: 0 1 auto; align-items: center; justify-content: flex-start; gap: 6px; width: auto; max-width: 100%; min-width: 0; margin-inline-end: auto; padding: 0 6px; }
+.pi-chat-model-trigger::after, .pi-chat-permissions::after { content: '⌄'; flex-shrink: 0; color: var(--text-muted); font-size: 10px; line-height: 1; }
 .pi-chat-model-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; font-weight: 500; }
 .pi-chat-model-effort { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--text-muted); }
 .pi-chat-actions > button:not(.pi-chat-model-trigger) { flex-shrink: 0; }
@@ -44,7 +48,7 @@
 .pi-effort-slider[data-disabled=true] .pi-effort-visual { opacity: .55; }
 .pi-model-card input.pi-effort-range { position: absolute; inset: 0; z-index: 1; display: block; appearance: none; -webkit-appearance: none; box-sizing: border-box; width: 100%; min-width: 0; max-width: none; height: 28px; margin: 0; padding: 0; border: 0; box-shadow: none; opacity: 0; background: transparent; cursor: pointer; touch-action: none; }
 .pi-model-card input.pi-effort-range:disabled { cursor: default; }
-.pi-effort-slider:focus-within, .pi-model-card .pi-model-option:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 2px; border-radius: 4px; }
+.pi-effort-slider:has(.pi-effort-range:focus-visible) { background: var(--background-modifier-hover, var(--background-secondary)); border-radius: 4px; }
 .pi-effort-readout { display: inline-grid; grid-template-columns: minmax(0, 1fr); flex: 0 0 auto; max-width: 45%; min-width: 3ch; font-size: 12px; font-weight: 500; text-align: right; }
 .pi-effort-value-size, .pi-effort-value { grid-area: 1 / 1; white-space: nowrap; }
 .pi-effort-value-size { display: grid; visibility: hidden; }
@@ -57,7 +61,6 @@
 .pi-model-setting-select::after { content: ''; position: absolute; inset-inline-end: 13px; top: 50%; width: 6px; height: 6px; border: solid var(--text-muted); border-width: 0 1.5px 1.5px 0; transform: translateY(-70%) rotate(45deg); pointer-events: none; }
 .pi-model-preferences :is(select, input[type=search]).pi-model-setting-control { display: block; box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; height: var(--input-height, 32px); margin: 0; padding: 0 10px; border: 1px solid var(--background-modifier-border); border-radius: var(--input-radius, 6px); background: var(--background-modifier-form-field, var(--background-primary)); color: var(--text-normal); font: inherit; text-align: start; box-shadow: none; }
 .pi-model-preferences select.pi-model-setting-control { appearance: none; padding-inline-end: 32px; text-align-last: start; text-overflow: ellipsis; }
-.pi-model-preferences :is(select, input[type=search]).pi-model-setting-control:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 1px; }
 .pi-model-preferences select.pi-model-setting-control:disabled { opacity: .65; }
 .pi-model-effort-help { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; color: var(--text-muted); font-size: var(--font-smallest); }
 .pi-model-effort-help > button { height: auto; padding: 0; border: 0; background: none; box-shadow: none; color: var(--text-accent); font: inherit; text-decoration: underline; }
@@ -71,9 +74,11 @@
 .pi-model-preference-option input { flex-shrink: 0; margin-top: 3px; }
 .pi-model-preference-option > span { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
 .pi-model-preference-option small { color: var(--text-muted); font-size: 11px; }
-.pi-chat-permissions { flex: 0 0 auto; }
-.pi-chat-permissions > select { font-size: var(--font-smallest); }
-.pi-chat-actions > .pi-chat-task-button { min-width: 6.5ch; white-space: nowrap; }
+.pi-chat-permissions { position: relative; flex: 0 0 auto; }
+.pi-chat-permissions::after { position: absolute; inset-inline-end: 6px; top: 50%; transform: translateY(-50%); pointer-events: none; }
+.pi-chat-permissions > select { display: block; appearance: none; margin: 0; padding: 0 17px 0 6px; font-size: 13px; font-weight: 500; text-align: start; text-align-last: start; cursor: pointer; }
+.pi-chat-permissions > select:disabled { cursor: default; }
+.pi-chat-actions > .pi-chat-task-button { min-width: 6.5ch; padding-block: 0; white-space: nowrap; border: 0; }
 .pi-chat-warning { font-size: var(--font-smallest); color: var(--text-muted); }
 .pi-chat-warning summary { cursor: pointer; color: var(--text-warning); }
 .pi-chat-error { color: var(--text-error); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -116,3 +121,23 @@
 .pi-chat-dialog { padding: 12px; margin-bottom: 8px; border: 1px solid var(--interactive-accent); border-radius: 8px; }
 .pi-chat-dialog p { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
 .pi-chat-dialog label { display: flex; align-items: center; gap: 6px; font-size: var(--font-smallest); }
+
+/* Suppress host/theme click rings only within this plugin, including the body-mounted card. */
+:is(.pi4obsidian-chat, .pi-model-card, .pi4obsidian-settings, .pi-model-preferences) :is(button, select, summary, a[href], input, textarea, [role=button]):is(:focus, :active) {
+  outline: none !important;
+  box-shadow: none !important;
+}
+:is(.pi4obsidian-chat, .pi-model-card, .pi4obsidian-settings, .pi-model-preferences) :is(button, select, summary, a[href], [role=button]):focus-visible {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+:is(.pi4obsidian-chat, .pi4obsidian-settings, .pi-model-preferences) :is(select, input:not([type=range]), textarea):focus-visible {
+  background-color: var(--background-modifier-hover, var(--background-secondary));
+}
+.pi4obsidian-chat .pi-chat-actions :is(button, select):is(:focus, :active),
+.pi-model-card button:is(:focus, :active),
+:is(.pi4obsidian-chat, .pi4obsidian-settings, .pi-model-preferences) :is(button, summary, a[href], [role=button]):not(.pi-chat-history-open[aria-current=true]):is(:focus, :active) { border-color: transparent !important; }
+:is(.pi-chat-dialog, .pi4obsidian-settings, .pi-model-preferences) :is(select, input:not([type=checkbox], [type=range]), textarea):is(:focus, :active) { border-color: var(--background-modifier-border) !important; }
+.pi-chat-composer textarea:is(:focus, :active) { border-color: transparent !important; }
+:is(.pi4obsidian-chat, .pi4obsidian-settings, .pi-model-preferences) input[type=checkbox]:is(:focus, :active) { border-color: var(--checkbox-border-color, var(--background-modifier-border)) !important; }
+:is(.pi4obsidian-chat, .pi4obsidian-settings, .pi-model-preferences) input[type=checkbox]:checked:is(:focus, :active) { border-color: var(--checkbox-color, var(--interactive-accent)) !important; }

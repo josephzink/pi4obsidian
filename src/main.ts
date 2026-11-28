@@ -86,6 +86,7 @@ export class PiSettingsTab extends PluginSettingTab {
   display(): void {
     this.models?.destroy();
     this.containerEl.empty();
+    this.containerEl.classList.add('pi4obsidian-settings');
     this.containerEl.createEl('h2', { text: 'Pi for Obsidian' });
     const errors = this.containerEl.createDiv({ cls: 'pi-chat-error', attr: { role: 'alert' } });
     let pathGeneration = 0;
@@ -105,5 +106,10 @@ export class PiSettingsTab extends PluginSettingTab {
     });
     this.containerEl.createEl('p', { text: '聊天支持 Pi 默认、只读和逐次确认；工具策略不是系统沙箱，Vault 信任另行决定。当前协议验证范围：Pi 1.7.x（实测 1.7.0）。' });
   }
-  hide(): void { this.models?.destroy(); this.models = undefined; super.hide(); }
+  hide(): void {
+    this.models?.destroy();
+    this.models = undefined;
+    this.containerEl.classList.remove('pi4obsidian-settings');
+    super.hide();
+  }
 }

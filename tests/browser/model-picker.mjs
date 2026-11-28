@@ -43,6 +43,8 @@ input[type=range]::-webkit-slider-thumb { width: 24px; height: 24px; }
 /* Representative host overrides, like a theme that right-aligns selects. */
 .model-settings-fixture select { text-align: right; padding: 9px 30px; border: 0; box-shadow: 0 1px 2px #0005; }
 .model-settings-fixture input[type=search] { font-size: 12px; border-radius: 2px; }
+/* Simulate a host theme adding a visible ring when a plugin control is clicked. */
+body :is(button, select, summary, textarea, input):is(:focus, :active) { outline: 3px solid red; box-shadow: 0 0 0 3px red; border-color: red; }
 `;
 const html = `<!doctype html><meta charset="utf-8"><style>${theme}\n${css}</style><body><script>${bundle.outputFiles[0].text}</script>`;
 const server = createServer((request, response) => {
@@ -119,6 +121,32 @@ try {
     assert.deepEqual(settings[1], settings[2], 'default effort and search should have the same size and styling');
     assert.equal(settings[0].align, 'start');
     assert.match(settings[0].border, /^1px solid /);
+    const toolbar = await evaluate(`Array.from(document.querySelectorAll('.pi-chat-actions :is(button, select)'), (el) => {
+      const { top, height } = el.getBoundingClientRect();
+      const css = getComputedStyle(el);
+      const arrow = el.matches('select') ? el.parentElement : el;
+      return { top, height, radius: css.borderRadius, border: css.borderTopWidth, arrow: getComputedStyle(arrow, '::after').content, background: css.backgroundColor };
+    })`);
+    assert.equal(toolbar.length, 3);
+    assert.deepEqual(toolbar[0], toolbar[1], 'permissions and model should have matching dimensions and styling');
+    assert.equal(toolbar[0].top, toolbar[2].top);
+    assert.equal(toolbar[0].height, toolbar[2].height);
+    assert.equal(toolbar[2].border, '0px');
+    const checkFocus = (selector) => evaluate(`(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      el.focus();
+      const { outlineStyle, boxShadow, borderTopColor } = getComputedStyle(el);
+      const focused = el === document.activeElement;
+      el.blur();
+      return { focused, outlineStyle, boxShadow, borderTopColor };
+    })()`);
+    for (const selector of ['.pi-chat-model-trigger', '.pi-chat-permissions select', '.pi-chat-task-button', '.pi-chat-composer textarea', '.pi-model-default', '.pi-model-search', '.pi-model-preference-provider summary']) {
+      const feedback = await checkFocus(selector);
+      assert.equal(feedback.focused, true, selector);
+      assert.equal(feedback.outlineStyle, 'none', selector);
+      assert.equal(feedback.boxShadow, 'none', selector);
+      assert.notEqual(feedback.borderTopColor, 'rgb(255, 0, 0)', selector);
+    }
     const measure = () => evaluate(`(() => { const anchor = document.querySelector('.pi-chat-model-trigger').getBoundingClientRect(); const actions = document.querySelector('.pi-chat-actions').getBoundingClientRect(); const send = document.querySelector('.pi-chat-actions > button:last-child').getBoundingClientRect(); return { width: anchor.width, right: anchor.right, sendRight: send.right, available: actions.width }; })()`);
     const short = await measure();
     assert(short.width < short.available / 2, 'short model trigger must fit content, not fill the row');
@@ -137,6 +165,15 @@ try {
       const nodes = [...document.querySelectorAll('.pi-effort-node')].map(node => { const rect = node.getBoundingClientRect(); const css = getComputedStyle(node); return { x: rect.x + rect.width / 2, width: rect.width, height: rect.height, display: css.display, border: css.borderTopWidth, text: node.textContent }; });
       return { x: range.x + 8, span: range.width - 16, y: range.y + range.height / 2, width: slider.width, readoutLeft: value.left, sliderRight: slider.right, nodes, oldLabels: !!document.querySelector('.pi-effort-status, .pi-effort-nodes') };
     })()`);
+    assert.equal(await evaluate(`getComputedStyle(document.querySelector('.pi-effort-slider')).outlineStyle`), 'none');
+    for (const selector of ['.pi-model-card .pi-model-option', '.pi-model-card-header button']) {
+      const feedback = await checkFocus(selector);
+      assert.equal(feedback.focused, true, selector);
+      assert.equal(feedback.outlineStyle, 'none', selector);
+      assert.equal(feedback.boxShadow, 'none', selector);
+      assert.notEqual(feedback.borderTopColor, 'rgb(255, 0, 0)', selector);
+      await evaluate(`if (!document.querySelector('.pi-model-card')) pickerFixture.open()`);
+    }
     const levels = await evaluate('pickerFixture.levels');
     assert.equal(geometry.nodes.length, levels.length);
     assert(!geometry.oldLabels, 'no labels/status row under the track');
