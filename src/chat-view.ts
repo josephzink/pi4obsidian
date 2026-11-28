@@ -5,7 +5,7 @@ import type PiPlugin from './main';
 import { contextLabel } from './note-context';
 import { NoteMention } from './note-mention';
 import { ContextPathCard } from './context-path-card';
-import { isPermissionMode, permissionLabels, permissionModes } from './permission-policy';
+import { PermissionPicker } from './permission-picker';
 import { ModelPicker } from './model-picker';
 
 let nextViewId = 0;
@@ -44,7 +44,7 @@ export class ChatView extends ItemView {
   private refreshButton!: HTMLButtonElement;
   private newSessionButton!: HTMLButtonElement;
   private sessionTitle!: HTMLElement;
-  private permissionSelect!: HTMLSelectElement;
+  private permissionPicker?: PermissionPicker;
   private modelPicker?: ModelPicker;
   private unsubscribePreferences?: () => void;
   private historyKey?: string;
@@ -67,6 +67,7 @@ export class ChatView extends ItemView {
     this.contextKey = undefined;
     this.historyKey = undefined;
     this.modelPicker?.destroy();
+    this.permissionPicker?.destroy();
     this.unsubscribePreferences?.();
     this.contextPathCard?.destroy();
     this.contentEl.empty();
@@ -120,12 +121,8 @@ export class ChatView extends ItemView {
       effort: (level) => this.run(() => this.chat!.setThinkingLevel(level)),
       refresh: () => this.run(() => this.chat!.refreshModels()),
     });
-    const permissions = actions.createDiv({ cls: 'pi-chat-permissions' });
-    permissions.createEl('label', { cls: 'pi-chat-sr-only', text: '权限模式', attr: { for: `${id}-permission` } });
-    this.permissionSelect = permissions.createEl('select', { attr: { id: `${id}-permission` } });
-    this.permissionSelect.createEl('option', { text: '未连接', attr: { value: '', hidden: '', disabled: '' } });
-    for (const mode of permissionModes) this.permissionSelect.createEl('option', { text: permissionLabels[mode], attr: { value: mode } });
-    this.permissionSelect.value = '';
+    const permissionTrigger = actions.createEl('button', { attr: { type: 'button' } });
+    this.permissionPicker = new PermissionPicker(permissionTrigger, `${id}-permission`, (mode) => this.run(() => this.chat!.setPermissionMode(mode)));
     this.taskButton = actions.createEl('button', { text: '发送', cls: 'pi-chat-task-button mod-cta', attr: { type: 'submit' } });
     try {
       this.chat = this.plugin.acquire(this);
@@ -133,7 +130,7 @@ export class ChatView extends ItemView {
       this.unsubscribePreferences = this.plugin.preferences.subscribe(() => this.update(this.chat!.state));
     } catch (error) {
       this.showError(error);
-      for (const button of [this.connectButton, this.taskButton, this.historyButton, this.newSessionButton, this.permissionSelect, modelTrigger]) button.disabled = true;
+      for (const button of [this.connectButton, this.taskButton, this.historyButton, this.newSessionButton, permissionTrigger, modelTrigger]) button.disabled = true;
       return;
     }
     this.notePicker = new NoteMention(this.composer, inputArea, {
@@ -146,11 +143,6 @@ export class ChatView extends ItemView {
       this.historyPanel.hidden = !this.historyPanel.hidden;
       this.historyButton.setAttribute('aria-expanded', String(!this.historyPanel.hidden));
       if (!this.historyPanel.hidden) this.run(() => this.chat!.refreshSessions());
-    };
-    this.permissionSelect.onchange = () => {
-      const mode = this.permissionSelect.value;
-      this.permissionSelect.value = this.chat!.state.permissionMode;
-      if (isPermissionMode(mode)) this.run(() => this.chat!.setPermissionMode(mode));
     };
     this.refreshButton.onclick = () => this.run(() => this.chat!.refreshSessions());
     this.newSessionButton.onclick = () => this.run(async () => {
@@ -180,6 +172,8 @@ export class ChatView extends ItemView {
     this.contextPathCard = undefined;
     this.modelPicker?.destroy();
     this.modelPicker = undefined;
+    this.permissionPicker?.destroy();
+    this.permissionPicker = undefined;
     this.unsubscribePreferences?.();
     this.unsubscribe?.();
     clearTimeout(this.renderTimer);
@@ -248,9 +242,7 @@ export class ChatView extends ItemView {
     this.connectButton.textContent = ['disconnected', 'error'].includes(state.phase) ? '连接 Pi（默认权限）' : '断开';
     this.connectButton.disabled = state.phase === 'closing';
     this.updateTaskButton(state);
-    this.permissionSelect.value = state.sessionFile && !['disconnected', 'error', 'closing', 'switching'].includes(state.phase) ? state.permissionMode : '';
-    this.permissionSelect.disabled = state.phase !== 'idle';
-    this.permissionSelect.setAttribute('aria-busy', String(state.configuration === 'permission'));
+    this.permissionPicker?.update(state);
     const contextLocked = ['preparing', 'closing', 'switching', 'configuring'].includes(state.phase);
     this.composer.readOnly = contextLocked;
     this.notePicker?.setDisabled(contextLocked);

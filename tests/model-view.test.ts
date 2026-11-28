@@ -83,7 +83,7 @@ it('选择模型后 card 保持打开并刷新真实 effort，拖动只预览，
   expect(trigger().disabled).toBe(true);
   expect(button('发送').disabled).toBe(true);
   expect(button('新建会话').disabled).toBe(true);
-  expect(root.querySelector<HTMLSelectElement>('.pi-chat-permissions select')!.disabled).toBe(true);
+  expect(root.querySelector<HTMLButtonElement>('.pi-chat-permissions')!.disabled).toBe(true);
   expect(card()?.textContent).toContain('查询并确认');
   await settled();
   expect(card()).not.toBeNull();

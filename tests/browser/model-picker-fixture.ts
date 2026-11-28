@@ -1,4 +1,5 @@
 import { ModelPicker } from '../../src/model-picker';
+import { PermissionPicker } from '../../src/permission-picker';
 import { ModelPreferencesPanel } from '../../src/model-preferences-panel';
 import { PluginPreferences } from '../../src/plugin-preferences';
 import { modelKey } from '../../src/model-settings';
@@ -14,16 +15,15 @@ composer.onsubmit = (event) => event.preventDefault();
 composer.createEl('textarea', { attr: { rows: '4', placeholder: 'Task…' } });
 const actions = composer.createDiv({ cls: 'pi-chat-actions' });
 const anchor = actions.createEl('button', { attr: { type: 'button' } });
-const permissions = actions.createDiv({ cls: 'pi-chat-permissions' });
-const permission = permissions.createEl('select', { attr: { 'aria-label': '权限模式' } });
-for (const text of ['Pi 默认', '只读', '逐次确认']) permission.createEl('option', { text });
+const permission = actions.createEl('button', { attr: { type: 'button' } });
+const permissionPicker = new PermissionPicker(permission, 'fixture-permission', (mode) => { state.permissionMode = mode; permissionPicker.update(state); });
 actions.createEl('button', { text: '发送', cls: 'pi-chat-task-button', attr: { type: 'submit' } });
 
 const levels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 function initial(): ChatState {
   const current = { provider: 'openai', id: 'test-model', name: 'GPT-5.4' };
   return {
-    phase: 'idle', permissionMode: 'pi-default',
+    phase: 'idle', permissionMode: 'pi-default', sessionFile: '/fixture/session.jsonl',
     models: { current, available: [current, { provider: 'anthropic', id: 'other-test-model', name: 'Claude' }], thinkingLevel: 'low', levels },
     entries: [], dialogs: [], contexts: [], sessions: [],
   };
@@ -53,6 +53,7 @@ const picker = new ModelPicker(anchor, {
   refresh: () => picker.update(state, null),
 });
 picker.update(state, null);
+permissionPicker.update(state);
 
 const fixture = {
   calls,
@@ -66,9 +67,11 @@ const fixture = {
     panel.style.width = '430px';
     document.body.dataset.theme = theme;
     picker.update(state, null);
+    permissionPicker.update(state);
   },
   name(name: string) { state.models.current!.name = name; picker.update(state, null); },
   width(width: number) { panel.style.width = `${width}px`; },
   open() { anchor.click(); },
+  openPermissions() { permission.click(); },
 };
 Object.assign(window, { pickerFixture: fixture });

@@ -45,6 +45,7 @@ input[type=range]::-webkit-slider-thumb { width: 24px; height: 24px; }
 .model-settings-fixture input[type=search] { font-size: 12px; border-radius: 2px; }
 /* Simulate a host theme adding a visible ring when a plugin control is clicked. */
 body :is(button, select, summary, textarea, input):is(:focus, :active) { outline: 3px solid red; box-shadow: 0 0 0 3px red; border-color: red; }
+body button:hover, body textarea:focus { background: red; }
 `;
 const html = `<!doctype html><meta charset="utf-8"><style>${theme}\n${css}</style><body><script>${bundle.outputFiles[0].text}</script>`;
 const server = createServer((request, response) => {
@@ -140,13 +141,46 @@ try {
       el.blur();
       return { focused, outlineStyle, boxShadow, borderTopColor };
     })()`);
-    for (const selector of ['.pi-chat-model-trigger', '.pi-chat-permissions select', '.pi-chat-task-button', '.pi-chat-composer textarea', '.pi-model-default', '.pi-model-search', '.pi-model-preference-provider summary']) {
+    for (const selector of ['.pi-chat-model-trigger', '.pi-chat-permissions', '.pi-chat-task-button', '.pi-chat-composer textarea', '.pi-model-default', '.pi-model-search', '.pi-model-preference-provider summary']) {
       const feedback = await checkFocus(selector);
       assert.equal(feedback.focused, true, selector);
       assert.equal(feedback.outlineStyle, 'none', selector);
       assert.equal(feedback.boxShadow, 'none', selector);
       assert.notEqual(feedback.borderTopColor, 'rgb(255, 0, 0)', selector);
     }
+    const composerFocus = await evaluate(`(() => {
+      const composer = document.querySelector('.pi-chat-composer');
+      const input = composer.querySelector('textarea');
+      const before = getComputedStyle(composer).borderTopColor;
+      input.focus();
+      const focused = { before, border: getComputedStyle(composer).borderTopColor, background: getComputedStyle(input).backgroundColor };
+      input.blur();
+      return focused;
+    })()`);
+    assert.notEqual(composerFocus.border, composerFocus.before);
+    assert.equal(composerFocus.background, 'rgba(0, 0, 0, 0)');
+    for (const selector of ['.pi-chat-model-trigger', '.pi-chat-permissions']) {
+      const normal = await evaluate(`getComputedStyle(document.querySelector('${selector}')).color`);
+      const center = await evaluate(`(() => { const { x, y, width, height } = document.querySelector('${selector}').getBoundingClientRect(); return { x: x + width / 2, y: y + height / 2 }; })()`);
+      await page('Input.dispatchMouseEvent', { type: 'mouseMoved', ...center });
+      const hover = await evaluate(`(() => { const { backgroundColor, color } = getComputedStyle(document.querySelector('${selector}')); return { backgroundColor, color }; })()`);
+      assert.equal(hover.backgroundColor, 'rgba(0, 0, 0, 0)');
+      assert.notEqual(hover.color, normal);
+    }
+    await page('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 10, y: 10 });
+    const cardStyle = (selector) => evaluate(`(() => {
+      const card = document.querySelector('${selector}');
+      const { bottom } = card.getBoundingClientRect();
+      const { border, borderRadius, boxShadow, backgroundColor, padding } = getComputedStyle(card);
+      return { bottom, border, borderRadius, boxShadow, backgroundColor, padding, mounted: card.parentElement === document.body };
+    })()`);
+    await evaluate('pickerFixture.openPermissions()');
+    const permissionCard = await cardStyle('.pi-permission-card');
+    assert(permissionCard.mounted);
+    await evaluate('pickerFixture.open()');
+    assert.equal(await evaluate(`!!document.querySelector('.pi-permission-card')`), false);
+    assert.deepEqual(await cardStyle('.pi-model-card'), permissionCard, 'permission and model cards share their styling and bottom edge');
+    await evaluate('pickerFixture.open()');
     const measure = () => evaluate(`(() => { const anchor = document.querySelector('.pi-chat-model-trigger').getBoundingClientRect(); const actions = document.querySelector('.pi-chat-actions').getBoundingClientRect(); const send = document.querySelector('.pi-chat-actions > button:last-child').getBoundingClientRect(); return { width: anchor.width, right: anchor.right, sendRight: send.right, available: actions.width }; })()`);
     const short = await measure();
     assert(short.width < short.available / 2, 'short model trigger must fit content, not fill the row');

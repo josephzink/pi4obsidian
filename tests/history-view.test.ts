@@ -191,32 +191,57 @@ it('准备上下文时可取消并恢复原草稿；任务正常结束后回到�
 });
 
 it('确认前不显示新权限，忙碌时禁用，恢复会话回到默认', async () => {
-  const select = root.querySelector<HTMLSelectElement>('.pi-chat-permissions select')!;
-  expect(button('发送').previousElementSibling?.querySelector('select')).toBe(select);
-  expect(root.querySelector('.pi-chat-permissions [role=status]')).toBeNull();
-  expect(Array.from(select.options).filter((option) => !option.hidden).map((option) => option.textContent)).toEqual(['Pi 默认', '只读', '逐次确认']);
-  expect(select.disabled).toBe(true);
-  expect(select.selectedOptions[0]?.textContent).toBe('未连接');
+  const trigger = root.querySelector<HTMLButtonElement>('.pi-chat-permissions')!;
+  const label = () => trigger.querySelector('.pi-chat-permission-value')?.textContent;
+  const card = () => document.querySelector('.pi-permission-card');
+  expect(button('发送').previousElementSibling).toBe(trigger);
+  expect(trigger.querySelector('[role=status]')).toBeNull();
+  expect(trigger.disabled).toBe(true);
+  expect(label()).toBe('未连接');
   const file = await historyFile();
   button('连接 Pi（默认权限）').click();
-  await vi.waitFor(() => expect(select.disabled).toBe(false));
-  select.value = 'read-only';
-  select.dispatchEvent(new Event('change', { bubbles: true }));
-  expect(select.value).toBe('pi-default');
-  expect(select.disabled).toBe(true);
-  expect(select.getAttribute('aria-busy')).toBe('true');
+  await vi.waitFor(() => expect(trigger.disabled).toBe(false));
+  trigger.click();
+  const options = Array.from(card()!.querySelectorAll<HTMLButtonElement>('[role=option]'));
+  expect(options.map((option) => option.textContent)).toEqual(['Pi 默认', '只读', '逐次确认']);
+  expect(options[0]?.getAttribute('aria-selected')).toBe('true');
+  options[1]!.click();
+  expect(card()).toBeNull();
+  expect(label()).toBe('Pi 默认');
+  expect(trigger.disabled).toBe(true);
+  expect(trigger.getAttribute('aria-busy')).toBe('true');
   expect(button('发送').disabled).toBe(true);
-  await vi.waitFor(() => expect(select.value).toBe('read-only'));
-  expect(select.selectedOptions[0]?.textContent).toBe('只读');
-  expect(select.getAttribute('aria-busy')).toBe('false');
+  await vi.waitFor(() => expect(label()).toBe('只读'));
+  expect(trigger.getAttribute('aria-busy')).toBe('false');
+  trigger.click();
+  expect(card()?.querySelector('[aria-selected=true]')?.textContent).toBe('只读');
   await chat.send('hold');
-  expect(select.disabled).toBe(true);
+  expect(card()).toBeNull();
+  expect(trigger.disabled).toBe(true);
   await chat.stop();
-  expect(select.disabled).toBe(false);
+  expect(trigger.disabled).toBe(false);
   await chat.restoreSession(file);
-  expect(select.value).toBe('pi-default');
-  expect(select.selectedOptions[0]?.textContent).toBe('Pi 默认');
+  expect(label()).toBe('Pi 默认');
   expect(root.textContent).toContain('不是文件、进程或网络沙箱');
+});
+
+it('权限卡片与模型卡片互斥，支持键盘导航、Esc 还焦和外部点击关闭', async () => {
+  await chat.connect();
+  const permission = root.querySelector<HTMLButtonElement>('.pi-chat-permissions')!;
+  const model = root.querySelector<HTMLButtonElement>('.pi-chat-model-trigger')!;
+  model.click();
+  expect(document.querySelector('.pi-model-card')).not.toBeNull();
+  permission.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+  expect(document.querySelector('.pi-model-card')).toBeNull();
+  expect(document.activeElement?.textContent).toBe('Pi 默认');
+  document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+  expect(document.activeElement?.textContent).toBe('逐次确认');
+  document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  expect(document.activeElement).toBe(permission);
+  expect(permission.getAttribute('aria-expanded')).toBe('false');
+  permission.click();
+  root.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+  expect(document.querySelector('.pi-permission-card')).toBeNull();
 });
 
 it('审批界面将完整参数当文本展示，聚焦取消按钮，Esc 发出拒绝而非允许', async () => {

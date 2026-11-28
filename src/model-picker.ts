@@ -1,4 +1,5 @@
 import type { ChatState } from './chat-session';
+import { ComposerCard, navigateCardOptions } from './composer-card';
 import { modelKey, type ChatModel } from './model-settings';
 import { groupModels, visibleModels, type VisibleModels } from './plugin-preferences';
 
@@ -8,7 +9,8 @@ let nextPickerId = 0;
 export class ModelPicker {
   private state?: ChatState;
   private selected: VisibleModels = null;
-  private card?: HTMLElement;
+  private popup: ComposerCard;
+  private get card(): HTMLElement | undefined { return this.popup.element; }
   private list?: HTMLElement;
   private footer?: HTMLElement;
   private status?: HTMLElement;
@@ -19,7 +21,6 @@ export class ModelPicker {
   private footerKey = '';
   private pendingFocus?: string;
   private cancelEffortDrag?: () => void;
-  private cleanup: (() => void)[] = [];
   private readonly id = `pi-model-picker-${++nextPickerId}`;
 
   constructor(private readonly trigger: HTMLButtonElement, private readonly actions: {
@@ -29,32 +30,18 @@ export class ModelPicker {
   }) {
     trigger.classList.add('pi-chat-model-trigger');
     trigger.disabled = true;
-    trigger.setAttribute('aria-haspopup', 'dialog');
-    trigger.setAttribute('aria-expanded', 'false');
-    trigger.setAttribute('aria-controls', this.id);
     const label = trigger.createSpan({ cls: 'pi-chat-sr-only', text: '选择模型和 effort：', attr: { id: `${this.id}-label` } });
     this.name = trigger.createSpan({ cls: 'pi-chat-model-name', text: '未连接', attr: { id: `${this.id}-name` } });
     this.effort = trigger.createSpan({ cls: 'pi-chat-model-effort', text: '—', attr: { id: `${this.id}-effort` } });
     trigger.setAttribute('aria-labelledby', `${label.id} ${this.name.id} ${this.effort.id}`);
-    this.listen(trigger, 'click', () => this.card ? this.hide() : this.show());
-    this.listen(trigger, 'keydown', (event) => {
-      if (['ArrowDown', 'ArrowUp'].includes((event as KeyboardEvent).key) && !trigger.disabled) { event.preventDefault(); this.show(); }
+    this.popup = new ComposerCard(trigger, {
+      id: this.id, width: 360, show: () => this.show(),
+      onHide: () => {
+        this.cancelEffortDrag?.();
+        this.list = this.footer = this.status = this.refresh = undefined;
+        this.pendingFocus = undefined;
+      },
     });
-    const doc = trigger.ownerDocument;
-    this.listen(doc, 'pointerdown', (event) => {
-      if (!trigger.contains(event.target as Node) && !this.card?.contains(event.target as Node)) this.hide();
-    });
-    this.listen(doc, 'focusin', (event) => {
-      if (this.card && !trigger.contains(event.target as Node) && !this.card.contains(event.target as Node)) this.hide();
-    });
-    this.listen(doc, 'keydown', (event) => {
-      if (this.card && (event as KeyboardEvent).key === 'Escape') { event.preventDefault(); this.hide(true); }
-    });
-    this.listen(doc, 'scroll', (event) => { if (this.card && !this.card.contains(event.target as Node)) this.hide(); }, true);
-    if (doc.defaultView) {
-      this.listen(doc.defaultView, 'resize', () => this.position());
-      this.listen(doc.defaultView, 'blur', () => this.hide());
-    }
   }
 
   update(state: ChatState, selected: VisibleModels): void {
@@ -75,20 +62,12 @@ export class ModelPicker {
     }
   }
 
-  hide(focus = false): void {
-    this.cancelEffortDrag?.();
-    this.card?.remove();
-    this.card = this.list = this.footer = this.status = undefined;
-    this.refresh = undefined;
-    this.pendingFocus = undefined;
-    this.trigger.setAttribute('aria-expanded', 'false');
-    if (focus && !this.trigger.disabled) this.trigger.focus();
-  }
-  destroy(): void { this.hide(); for (const dispose of this.cleanup) dispose(); this.cleanup = []; }
+  hide(): void { this.popup.hide(); }
+  destroy(): void { this.popup.destroy(); }
 
   private show(): void {
-    if (this.trigger.disabled || this.card || !this.state || !this.trigger.isConnected) return;
-    const card = this.card = this.trigger.ownerDocument.body.createDiv({ cls: 'pi-model-card', attr: { id: this.id, role: 'dialog', 'aria-labelledby': `${this.id}-heading` } });
+    if (!this.state) return;
+    const card = this.popup.mount('pi-model-card');
     const header = card.createDiv({ cls: 'pi-model-card-header' });
     header.createEl('strong', { text: '选择模型', attr: { id: `${this.id}-heading` } });
     this.refresh = header.createEl('button', { text: '刷新模型', attr: { type: 'button' } });
@@ -97,19 +76,7 @@ export class ModelPicker {
     this.list = card.createDiv({ cls: 'pi-model-card-list', attr: { role: 'listbox', 'aria-labelledby': `${this.id}-heading` } });
     this.footer = card.createDiv({ cls: 'pi-model-card-footer' });
     this.listKey = this.footerKey = '';
-    this.trigger.setAttribute('aria-expanded', 'true');
-    card.onkeydown = (event) => {
-      if (!(event.target as HTMLElement).closest('[role=option]')) return;
-      const buttons = Array.from(this.list!.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
-      const index = buttons.indexOf(event.target as HTMLButtonElement);
-      const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
-        : event.key === 'ArrowDown' ? (index + 1) % buttons.length : event.key === 'ArrowUp' ? (index - 1 + buttons.length) % buttons.length : -1;
-      if (next >= 0) {
-        event.preventDefault();
-        buttons.forEach((button, i) => { button.tabIndex = i === next ? 0 : -1; });
-        buttons[next]?.focus();
-      }
-    };
+    card.onkeydown = (event) => { if (this.list) navigateCardOptions(event, this.list); };
     this.render();
     (this.list.querySelector<HTMLButtonElement>('button[aria-selected=true]:not(:disabled)') ?? this.list.querySelector<HTMLButtonElement>('button:not(:disabled)') ?? this.refresh).focus();
   }
@@ -153,7 +120,7 @@ export class ModelPicker {
       this.list!.scrollTop = scroll;
     }
     this.renderEffort(locked || !!models.scopeError);
-    this.position();
+    this.popup.position();
   }
 
   private renderEffort(locked: boolean): void {
@@ -255,23 +222,5 @@ export class ModelPicker {
     if (!level || level === state.models.thinkingLevel || state.phase !== 'idle' || state.models.error || state.models.uncertain) return;
     this.pendingFocus = 'effort';
     this.actions.effort(level);
-  }
-  private position(): void {
-    const card = this.card;
-    const win = this.trigger.ownerDocument.defaultView;
-    if (!card || !win) return;
-    const bounds = this.trigger.getBoundingClientRect();
-    const above = bounds.top - 16;
-    const below = win.innerHeight - bounds.bottom - 16;
-    const up = above >= 180 || above >= below;
-    card.style.width = `${Math.max(0, Math.min(360, win.innerWidth - 16))}px`;
-    card.style.maxHeight = `${Math.max(0, Math.min(480, up ? above : below))}px`;
-    const height = card.getBoundingClientRect().height;
-    card.style.left = `${Math.max(8, Math.min(bounds.left, win.innerWidth - card.getBoundingClientRect().width - 8))}px`;
-    card.style.top = `${Math.max(8, up ? bounds.top - height - 8 : bounds.bottom + 8)}px`;
-  }
-  private listen(target: EventTarget, name: string, handler: EventListener, capture = false): void {
-    target.addEventListener(name, handler, capture);
-    this.cleanup.push(() => target.removeEventListener(name, handler, capture));
   }
 }
