@@ -154,7 +154,7 @@ npm run test:browser
 
 此检查用临时浏览器配置与本地夹具验证深/浅色节点可见性、入口自适应宽度、右侧逐节点读数、真实指针拖动/释放与键盘行为；也挂载实际 ChatView 的标签 DOM（仅展示数据为模拟），检查无图标单行布局、选中/悬停底色、左侧关闭、键盘聚焦与窄栏滚动，并模拟侧栏底色验证第一个/新建标签默认选中、真实外部点击失焦后选中底色保持，并输出临时截图路径。不使用生产浏览器配置、Obsidian Vault、凭据或模型；**不是实际 Obsidian GUI 验收**，不包含在默认 `npm run check` 中。
 
-真实 Obsidian GUI 与真实模型的手工验收见 [首轮对话](docs/validation/issue-2.md)、[笔记上下文](docs/validation/issue-3.md)、[会话管理](docs/validation/issue-4.md)、[三档权限](docs/validation/issue-5.md)、[模型/思考等级](docs/validation/issue-6.md)、[双侧入口/自动连接](docs/validation/issue-9.md) 和 [并行标签](docs/validation/issue-10.md)。#2–#6、#9、#10 已由用户报告通过并关闭；当前按用户要求暂停开发，#11 尚未开始。旧验收文档中的手动连接/断开入口以 #9 的自动连接和关闭面板流程为准。完整 MVP 的实机闭环属于 [#7](https://github.com/josephzink/pi4obsidian/issues/7)。
+功能规格与验收记录见 GitHub：[首轮对话 #2](https://github.com/josephzink/pi4obsidian/issues/2)、[笔记上下文 #3](https://github.com/josephzink/pi4obsidian/issues/3)、[会话管理 #4](https://github.com/josephzink/pi4obsidian/issues/4)、[三档权限 #5](https://github.com/josephzink/pi4obsidian/issues/5)、[模型/思考等级 #6](https://github.com/josephzink/pi4obsidian/issues/6)、[双侧入口/自动连接 #9](https://github.com/josephzink/pi4obsidian/issues/9) 和 [并行标签 #10](https://github.com/josephzink/pi4obsidian/issues/10)。#2–#6、#9、#10 已由用户报告通过并关闭；当前按用户要求暂停开发，#11 尚未开始。旧验收文档中的手动连接/断开入口以 #9 的自动连接和关闭面板流程为准。完整 MVP 的实机闭环属于 [#7](https://github.com/josephzink/pi4obsidian/issues/7)。
 
 ## 实现说明
 

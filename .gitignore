@@ -4,3 +4,11 @@ coverage/
 *.tsbuildinfo
 .DS_Store
 .pi4obsidian/
+.agents/
+.claude/
+skills-lock.json
+AGENTS.md
+docs/adr/
+docs/agents/
+docs/validation/
+docs/DEVELOPMENT_STATE.md
