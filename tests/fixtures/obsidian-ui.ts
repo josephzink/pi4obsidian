@@ -28,6 +28,7 @@ export class FileSystemAdapter {
   constructor(private basePath: string) {}
   getBasePath(): string { return this.basePath; }
 }
+export class Notice { constructor(_message: string) {} }
 export class MarkdownView {}
 export class TFolder { isRoot(): boolean { return false; } }
 export class Setting {
@@ -60,6 +61,7 @@ export function installDomHelpers(): void {
     createEl,
     createDiv(this: HTMLElement, options: object) { return createEl.call(this, 'div', options); },
     createSpan(this: HTMLElement, options: object) { return createEl.call(this, 'span', options); },
+    appendText(this: HTMLElement, text: string) { this.append(this.ownerDocument.createTextNode(text)); },
     empty(this: HTMLElement) { this.replaceChildren(); },
     addClass(this: HTMLElement, ...names: string[]) { this.classList.add(...names); },
   });

@@ -6,6 +6,8 @@ import { Socket } from 'node:net';
 import { randomUUID } from 'node:crypto';
 
 const args = process.argv.slice(2);
+const trace = (record) => { if (process.env.FAKE_PI_TRACE) appendFileSync(process.env.FAKE_PI_TRACE, JSON.stringify(record) + '\n'); };
+trace({ type: 'start', pid: process.pid, cwd: process.cwd(), args });
 const sessionDir = args[args.indexOf('--session-dir') + 1];
 const sessionFile = args.includes('--session') ? args[args.indexOf('--session') + 1] : join(sessionDir, `${randomUUID()}.jsonl`);
 const savedRecords = existsSync(sessionFile) ? readFileSync(sessionFile, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : [];
@@ -53,11 +55,13 @@ process.stdin.on('data', (chunk) => {
   }
 });
 process.stdin.on('end', () => {
+  trace({ type: 'shutdown', busy });
   if (busy) appendFileSync(join(process.cwd(), 'ORPHANED_TASK'), 'task was not aborted');
   control.destroy(); process.exit(0);
 });
 
 function handle(command) {
+  trace({ type: 'command', command: command.type });
   if (command.type === 'get_state') {
     stateQueries++;
     if (changedModel && !rejectedState && process.env.FAKE_PI_MODELS === 'state-failure') {
@@ -188,6 +192,7 @@ control.on('data', (data) => {
     const response = JSON.parse(controlBuffer.slice(0, end));
     controlBuffer = controlBuffer.slice(end + 1);
     if (response.type === 'trust_response') {
+      trace({ type: 'trust_response', trusted: response.trusted, remember: response.remember });
       emit({ type: 'extension_ui_request', id: 'trust-result', method: 'notify', message: `trust:${response.trusted === true}` });
       ready();
     } else if (response.type === 'permission_answer') {

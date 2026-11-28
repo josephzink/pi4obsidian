@@ -15,7 +15,7 @@ beforeEach(async () => {
   installDomHelpers();
   vault = await realpath(await mkdtemp(join(tmpdir(), 'pi-plugin-settings-')));
   const app = {
-    workspace: { on: () => ({}), getLeavesOfType: () => [], getActiveViewOfType: () => undefined, getMostRecentLeaf: () => undefined },
+    workspace: { onLayoutReady: () => {}, on: () => ({}), getLeavesOfType: () => [], getActiveViewOfType: () => undefined, getMostRecentLeaf: () => undefined },
     vault: { adapter: new FileSystemAdapter(vault), configDir: '.obsidian', on: () => ({}), getMarkdownFiles: () => [], getAllLoadedFiles: () => [] },
   } as unknown as App;
   plugin = new PiPlugin(app, { id: 'pi4obsidian', name: 'Pi for Obsidian', version: '0.1.0', minAppVersion: '1.5.0', description: '', author: '' } as PluginManifest);
@@ -51,7 +51,7 @@ it('真实设置页接入多选模型配置，编辑 Pi 路径不覆盖展示选
   await expect(access(join(vault, '.pi4obsidian'))).rejects.toThrow();
 });
 
-it('设置页重复显示/隐藏与插件卸载清理面板，稍后共享会话只创建一次且不自动连接', async () => {
+it('设置页重复显示/隐藏与插件卸载清理面板，工作区就绪前共享会话只创建一次且不连接', async () => {
   tab.display();
   tab.display();
   expect(tab.containerEl.querySelectorAll('.pi-model-preferences')).toHaveLength(1);

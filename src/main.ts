@@ -1,4 +1,4 @@
-import { FileSystemAdapter, Plugin, PluginSettingTab, Setting, type App, type WorkspaceLeaf } from 'obsidian';
+import { FileSystemAdapter, Notice, Plugin, PluginSettingTab, Setting, type App, type WorkspaceLeaf } from 'obsidian';
 import { EditorView } from '@codemirror/view';
 import { join, resolve } from 'node:path';
 import { ChatSession } from './chat-session';
@@ -17,9 +17,13 @@ export default class PiPlugin extends Plugin {
   subscribeSession(listener: () => void): () => void { this.sessionListeners.add(listener); return () => this.sessionListeners.delete(listener); }
   private views = new Set<ChatView>();
   private selectionTimer?: ReturnType<typeof setTimeout>;
+  private layoutReady = false;
+  private unloaded = false;
+  private leafRequest?: Promise<WorkspaceLeaf | null>;
 
   async onload(): Promise<void> {
     this.preferences = new PluginPreferences(await this.loadData(), (data) => this.saveData(data));
+    if (this.unloaded) return;
     this.registerView(VIEW_TYPE, (leaf: WorkspaceLeaf) => new ChatView(leaf, this));
     this.addRibbonIcon('message-square', 'Open Pi chat', () => { void this.openChat(); });
     this.addCommand({ id: 'open-chat', name: 'Open chat', callback: () => { void this.openChat(); } });
@@ -32,10 +36,19 @@ export default class PiPlugin extends Plugin {
     this.registerEvent(this.app.vault.on('rename', () => this.queueEditorSelection()));
     this.registerEvent(this.app.vault.on('delete', () => this.queueEditorSelection()));
     this.register(() => clearTimeout(this.selectionTimer));
+    this.app.workspace.onLayoutReady(() => {
+      if (this.unloaded || this.layoutReady) return;
+      this.layoutReady = true;
+      // The connection belongs to the plugin, not to a revealed pane. A pending
+      // trust request stays in ChatState until the user enters the panel.
+      try { this.startSession(); }
+      catch { new Notice('无法启动 Pi：仅支持本地桌面 Vault，请检查插件安装。'); }
+      void this.ensureChatLeaf().catch(() => { if (!this.unloaded) new Notice('未能创建 Pi 面板，请通过左侧入口重试。'); });
+    });
   }
 
   private queueEditorSelection(): void {
-    if (!this.views.size || this.selectionTimer) return;
+    if (this.unloaded || !this.views.size || this.selectionTimer) return;
     // Coalesce drag-selection updates; no polling or background Vault reads.
     this.selectionTimer = setTimeout(() => {
       this.selectionTimer = undefined;
@@ -43,10 +56,10 @@ export default class PiPlugin extends Plugin {
     }, 80);
   }
 
-  acquire(view: ChatView): ChatSession {
+  private ensureSession(): ChatSession {
+    if (this.unloaded) throw new Error('Pi 插件已关闭。');
     if (!(this.app.vault.adapter instanceof FileSystemAdapter)) throw new Error('Pi 仅支持本地文件系统上的桌面 Vault。');
     const vaultPath = this.app.vault.adapter.getBasePath();
-    this.views.add(view);
     if (!this.chat) {
       this.chat = new ChatSession({
         vaultPath,
@@ -56,27 +69,66 @@ export default class PiPlugin extends Plugin {
       });
       for (const listener of this.sessionListeners) listener();
     }
-    this.queueEditorSelection();
     return this.chat;
+  }
+
+  private startSession(): void {
+    const chat = this.ensureSession();
+    // connect() enters connecting synchronously. Mounting/opening the same pane
+    // cannot launch a second process; errors require the explicit retry button.
+    if (chat.state.phase === 'disconnected') void chat.connect(this.piPath || undefined).catch(() => {});
+  }
+
+  acquire(view: ChatView): ChatSession {
+    const chat = this.ensureSession();
+    this.views.add(view);
+    if (this.layoutReady) this.startSession();
+    this.queueEditorSelection();
+    return chat;
   }
 
   async release(view: ChatView): Promise<void> {
     this.views.delete(view);
     if (this.views.size === 0 && this.chat) {
-      const closed = this.chat.close();
+      // Preserve an error across remounts: merely opening a failed pane must not
+      // retry the connection in the background.
+      const closed = ['error', 'disconnected'].includes(this.chat.state.phase) ? undefined : this.chat.close();
       this.chat.clearContexts();
       await closed;
+      // A new view may have opened while the last one was shutting down.
+      if (!this.unloaded && this.layoutReady && this.views.size) this.startSession();
     }
   }
 
-  onunload(): void { this.settingsTab?.hide(); this.sessionListeners.clear(); void this.chat?.close(); }
+  onunload(): void {
+    this.unloaded = true;
+    clearTimeout(this.selectionTimer);
+    this.settingsTab?.hide();
+    this.sessionListeners.clear();
+    void this.chat?.close();
+  }
+
+  private ensureChatLeaf(): Promise<WorkspaceLeaf | null> {
+    if (this.unloaded) return Promise.resolve(null);
+    if (this.leafRequest) return this.leafRequest;
+    return this.leafRequest = this.createChatLeaf().finally(() => { this.leafRequest = undefined; });
+  }
+
+  private async createChatLeaf(): Promise<WorkspaceLeaf | null> {
+    const existing = this.app.workspace.getLeavesOfType(VIEW_TYPE)[0];
+    if (existing) return existing;
+    const leaf = this.app.workspace.getRightLeaf(false);
+    if (!leaf) return null;
+    // ItemView.getIcon supplies the native right-side tab. Do not reveal the
+    // leaf or activate it during startup, so a collapsed sidebar stays closed.
+    await leaf.setViewState({ type: VIEW_TYPE, active: false });
+    if (this.unloaded) { leaf.detach(); return null; }
+    return leaf;
+  }
 
   async openChat(): Promise<void> {
-    const existing = this.app.workspace.getLeavesOfType(VIEW_TYPE)[0];
-    const leaf = existing ?? this.app.workspace.getRightLeaf(false);
-    if (!leaf) return;
-    if (!existing) await leaf.setViewState({ type: VIEW_TYPE, active: true });
-    await this.app.workspace.revealLeaf(leaf);
+    const leaf = await this.ensureChatLeaf();
+    if (leaf && !this.unloaded) await this.app.workspace.revealLeaf(leaf);
   }
 }
 

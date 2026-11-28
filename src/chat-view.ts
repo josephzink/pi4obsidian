@@ -77,7 +77,8 @@ export class ChatView extends ItemView {
     const header = this.contentEl.createDiv({ cls: 'pi-chat-header' });
     header.createEl('strong', { text: 'Pi' });
     this.status = header.createEl('span', { attr: { role: 'status', 'aria-live': 'polite' } });
-    this.connectButton = header.createEl('button', { text: '连接 Pi' });
+    this.connectButton = header.createEl('button', { text: '重试连接', attr: { type: 'button' } });
+    this.connectButton.hidden = true;
     const sessions = this.contentEl.createDiv({ cls: 'pi-chat-session-controls' });
     this.sessionTitle = sessions.createSpan({ cls: 'pi-chat-session-title', text: '新会话' });
     this.historyButton = sessions.createEl('button', { text: '会话列表', attr: { type: 'button', 'aria-expanded': 'false' } });
@@ -151,7 +152,7 @@ export class ChatView extends ItemView {
     });
     this.connectButton.onclick = () => {
       const chat = this.chat!;
-      this.run(() => ['disconnected', 'error'].includes(chat.state.phase) ? chat.connect(this.plugin.piPath || undefined) : chat.close());
+      if (chat.state.phase === 'error') this.run(() => chat.connect(this.plugin.piPath || undefined));
     };
     form.onsubmit = (event) => { event.preventDefault(); this.submit(); };
     this.composer.onkeydown = (event) => {
@@ -237,10 +238,10 @@ export class ChatView extends ItemView {
   private update(state: ChatState): void {
     if (this.closed) return;
     this.latest = state;
-    this.status.textContent = phases[state.phase];
+    this.status.textContent = state.dialogs.some((dialog) => dialog.source === 'trust') ? '等待 Vault 信任确认' : phases[state.phase];
     this.errors.textContent = this.localError ?? state.error ?? state.models.scopeError ?? state.models.error ?? '';
-    this.connectButton.textContent = ['disconnected', 'error'].includes(state.phase) ? '连接 Pi（默认权限）' : '断开';
-    this.connectButton.disabled = state.phase === 'closing';
+    this.connectButton.hidden = state.phase !== 'error';
+    this.connectButton.disabled = state.phase !== 'error';
     this.updateTaskButton(state);
     this.permissionPicker?.update(state);
     const contextLocked = ['preparing', 'closing', 'switching', 'configuring'].includes(state.phase);

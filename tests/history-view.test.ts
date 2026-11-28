@@ -78,7 +78,7 @@ it('会话列表有空态和坏记录提示；点击恢复显示历史，之后�
 it('文件、目录和选区发送后断开恢复，仍显示任务正文与附加上下文，不把 JSON 协议串渲染为正文', async () => {
   await mkdir(join(vault, '资料'));
   await writeFile(join(vault, '资料/PI 测试文章.md'), 'Hellllllo 🌱\n第二行原文');
-  button('连接 Pi（默认权限）').click();
+  await chat.connect();
   await vi.waitFor(() => expect(chat.state.phase).toBe('idle'));
   const input = root.querySelector<HTMLTextAreaElement>('.pi-chat-composer textarea')!;
   for (const path of ['资料/PI 测试文章.md', '资料/']) {
@@ -103,7 +103,7 @@ it('文件、目录和选区发送后断开恢复，仍显示任务正文与附�
   const before = await readFile(file, 'utf8');
   button('会话列表').click();
   await vi.waitFor(() => expect(chat.state.sessions).toHaveLength(1));
-  button('断开').click();
+  await chat.close();
   await vi.waitFor(() => expect(chat.state.phase).toBe('disconnected'));
   root.querySelector<HTMLButtonElement>('.pi-chat-history-open')!.click();
   await vi.waitFor(() => expect(chat.state.phase).toBe('idle'));
@@ -126,7 +126,7 @@ it('运行中禁用新建和恢复，用户点击停止后才重新开放切换'
   await historyFile();
   button('会话列表').click();
   await vi.waitFor(() => expect(chat.state.sessions).toHaveLength(1));
-  button('连接 Pi（默认权限）').click();
+  await chat.connect();
   await vi.waitFor(() => expect(chat.state.phase).toBe('idle'));
   const input = root.querySelector<HTMLTextAreaElement>('.pi-chat-composer textarea')!;
   const action = button('发送');
@@ -199,7 +199,7 @@ it('确认前不显示新权限，忙碌时禁用，恢复会话回到默认', a
   expect(trigger.disabled).toBe(true);
   expect(label()).toBe('未连接');
   const file = await historyFile();
-  button('连接 Pi（默认权限）').click();
+  await chat.connect();
   await vi.waitFor(() => expect(trigger.disabled).toBe(false));
   trigger.click();
   const options = Array.from(card()!.querySelectorAll<HTMLButtonElement>('[role=option]'));

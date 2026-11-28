@@ -1,6 +1,6 @@
 # 右侧 Pi 面板、自动连接与并行会话标签
 
-需求与任务拆分已确认。GitHub [#8](https://github.com/josephzink/pi4obsidian/issues/8) 为父规格；按用户要求，现阶段只完成方案，不开始开发。现有 #7 交付验收仍开放，范围不变。
+需求与任务拆分已确认。GitHub [#8](https://github.com/josephzink/pi4obsidian/issues/8) 为父规格；用户现已要求继续开发，#9 双侧入口与自动连接已本地实现并通过自动化，待 Obsidian GUI 验收。#10 并行标签和 #11 历史去重尚未实现，当前代码仍只有一个共享会话。现有 #7 交付验收仍开放，范围不变。
 
 ## 问题与方案
 
@@ -27,13 +27,15 @@
 
 优先沿用插件/面板操作入口、可控 Pi 子进程与隔离临时 Vault：从打开面板、点击标签和切换视图验证两个任务可重叠、单标签停止/关闭不影响其他标签、审批和草稿不串线、重复恢复仅有一个连接、插件禁用时清理所有连接。用 Obsidian GUI 单独确认右侧原生入口、启动不展开右栏、隐藏时的信任流程及视觉布局；自动化不使用真实凭据或付费模型。
 
-## 实施顺序（待用户启动）
+## 实施顺序
 
-| 任务 | 阻塞项 |
-|---|---|
-| [#9 双侧入口与自动连接](https://github.com/josephzink/pi4obsidian/issues/9) | 无 |
-| [#10 独立并行会话标签](https://github.com/josephzink/pi4obsidian/issues/10) | #9 |
-| [#11 历史恢复与去重](https://github.com/josephzink/pi4obsidian/issues/11) | #10 |
+| 任务 | 阻塞项 | 状态 |
+|---|---|---|
+| [#9 双侧入口与自动连接](https://github.com/josephzink/pi4obsidian/issues/9) | 无 | 本地实现，待 GUI 验收 |
+| [#10 独立并行会话标签](https://github.com/josephzink/pi4obsidian/issues/10) | #9 | 未实现 |
+| [#11 历史恢复与去重](https://github.com/josephzink/pi4obsidian/issues/11) | #10 | 未实现 |
+
+#9 使用 `onLayoutReady` 自动启动共享 ChatSession，以不激活/不 reveal 的原生右侧 leaf 提供面板图标；恢复的延迟加载 leaf 仍可在未进入时启动连接。入口共用进行中的视图创建，不重复连接。新的信任决定保留在会话内，失败后只显示显式重试；关闭最后一个面板仍清理会话，再打开自动创建空白会话。详见 `docs/validation/issue-9.md`，不将自动化等同于右栏原生 GUI 验收。
 
 ## 不在范围内
 

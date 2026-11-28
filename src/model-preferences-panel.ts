@@ -112,9 +112,9 @@ export class ModelPreferencesPanel {
     const selected = this.preferences.visibleModels;
     this.refresh.disabled = state?.phase !== 'idle';
     this.status.textContent = !state || ['disconnected', 'error'].includes(state.phase)
-      ? '请先在 Pi 聊天中连接，再返回此页刷新。设置页不会另启 Pi 会话；断开后显示的仅是本次加载期间的最后快照。'
+      ? 'Pi 会在工作区就绪后自动连接；请打开聊天完成信任决定或重试，再返回刷新。设置页不会另启 Pi 会话；断开后显示的仅是本次加载期间的最后快照。'
       : state.phase === 'configuring' || state.phase === 'connecting' ? '正在读取 Pi 模型…'
-        : state.models.error ?? (state.phase !== 'idle' ? 'Pi 正在忙碌，停止或等待空闲后可刷新；仍可调整下次连接的模型设置。' : '模型来源：当前 Pi 进程的可用快照。终端配置尚未被 Pi 加载时，请断开重连。');
+        : state.models.error ?? (state.phase !== 'idle' ? 'Pi 正在忙碌，停止或等待空闲后可刷新；仍可调整下次连接的模型设置。' : '模型来源：当前 Pi 进程的可用快照。终端配置尚未被 Pi 加载时，请关闭 Pi 面板再打开，或恢复旧会话。');
     const known = new Set(this.catalog.map(modelKey));
     const missing = selected?.filter((key) => !known.has(key)).length ?? 0;
     this.summary.textContent = `${visibleModels(this.catalog, selected).length} / ${this.catalog.length} 个可用模型已选${selected === null ? ' · 默认允许全部（含以后可用的模型）' : ''}${missing ? ` · 保留 ${missing} 个暂不可用的已选项` : ''}`;
