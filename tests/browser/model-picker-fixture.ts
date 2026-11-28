@@ -6,6 +6,9 @@ import { PluginPreferences } from '../../src/plugin-preferences';
 import { modelKey } from '../../src/model-settings';
 import type { ChatState } from '../../src/chat-session';
 import { installDomHelpers } from '../fixtures/obsidian-ui';
+import { ChatView } from '../../src/chat-view';
+import type PiPlugin from '../../src/main';
+import type { WorkspaceLeaf } from 'obsidian';
 
 installDomHelpers();
 const panel = document.body.createDiv({ cls: 'pi4obsidian-chat browser-fixture' });
@@ -68,6 +71,8 @@ const fixture = {
   events,
   levels,
   reset(theme: string) {
+    tabView.contentEl.style.display = 'none';
+    panel.style.display = settings.style.display = '';
     picker.hide();
     state = initial();
     calls.length = 0;
@@ -89,4 +94,46 @@ const fixture = {
   },
   closeNotes() { notes.reset(); textarea.value = ''; textarea.blur(); },
 };
-Object.assign(window, { pickerFixture: fixture });
+// Render the actual ChatView tab DOM with presentation-only data. No Pi/Vault
+// adapter is involved; process and interaction routing are covered in Vitest.
+const tabListeners = new Set<() => void>();
+const tabItems = ['test 读一下内容', 'Pi', 'Pi'].map((title, index) => ({
+  id: `geometry-${index}`, draft: '', draftVersion: 0, closing: false,
+  session: { state: { ...initial(), entries: [{ id: `task-${index}`, role: 'user' as const, text: title }] } },
+}));
+let selectedTab = tabItems[2]!.id;
+const emitTabs = () => { for (const listener of tabListeners) listener(); };
+const tabModel = {
+  tabs: tabItems, disposed: false,
+  get active() { return tabItems.find((tab) => tab.id === selectedTab); },
+  get: (id: string) => tabItems.find((tab) => tab.id === id),
+  select(id: string) { selectedTab = id; emitTabs(); },
+  subscribe(listener: () => void) { tabListeners.add(listener); listener(); return () => tabListeners.delete(listener); },
+};
+const tabView = new ChatView({ app: {} } as unknown as WorkspaceLeaf, {
+  acquire: () => tabModel, preferences, release: async () => {},
+} as unknown as PiPlugin);
+const mountedTabs = tabView.onOpen();
+tabView.contentEl.classList.add('tabs-browser-fixture');
+tabView.contentEl.style.display = 'none';
+const tabFixture = {
+  async show(theme: string) {
+    await mountedTabs;
+    picker.hide();
+    panel.style.display = settings.style.display = 'none';
+    tabView.contentEl.style.display = 'flex';
+    tabView.contentEl.style.width = '440px';
+    document.body.dataset.theme = theme;
+    selectedTab = tabItems[2]!.id;
+    tabItems[0]!.session.state.entries[0]!.text = 'test 读一下内容';
+    tabItems[0]!.session.state.dialogs = [];
+    emitTabs();
+  },
+  width(width: number) { tabView.contentEl.style.width = `${width}px`; },
+  title(title: string) { tabItems[0]!.session.state.entries[0]!.text = title; emitTabs(); },
+  attention() {
+    tabItems[0]!.session.state.dialogs = [{ id: 'fixture-approval', source: 'permission', method: 'confirm', title: 'Fixture approval' }];
+    emitTabs();
+  },
+};
+Object.assign(window, { pickerFixture: fixture, tabFixture });

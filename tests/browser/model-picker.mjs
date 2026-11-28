@@ -20,6 +20,7 @@ const css = await readFile(new URL('../../styles.css', import.meta.url), 'utf8')
 const bundle = await build({
   entryPoints: [fileURLToPath(new URL('./model-picker-fixture.ts', import.meta.url))],
   bundle: true, write: false, format: 'iife', platform: 'browser',
+  alias: { obsidian: fileURLToPath(new URL('../fixtures/obsidian-ui.ts', import.meta.url)) },
   plugins: [{ name: 'unused-node-imports', setup(builder) {
     // The fixture uses only pure UI exports. Mark unused Node imports as pure so
     // tree shaking can remove them, without replacing any production UI behavior.
@@ -28,7 +29,8 @@ const bundle = await build({
 });
 const theme = `
 body { --background-primary: #202024; --background-secondary: #2b2b30; --background-modifier-border: #50505b; --text-normal: #e6e6ec; --text-muted: #adadbb; --text-error: #ff8080; --interactive-accent: #a38aff; --shadow-s: 0 8px 28px #0005; --font-smallest: 12px; margin: 0; background: #161619; color: var(--text-normal); font: 14px -apple-system, sans-serif; }
-body[data-theme=light] { --background-primary: #fff; --background-secondary: #f1f1f5; --background-modifier-border: #a9a9b3; --text-normal: #24242c; --text-muted: #606070; --interactive-accent: #7255d1; background: #e7e7ed; }
+body { --background-modifier-hover: #36363c; --text-faint: #858592; }
+body[data-theme=light] { --background-primary: #fff; --background-secondary: #f1f1f5; --background-modifier-border: #a9a9b3; --background-modifier-hover: #eee; --text-normal: #24242c; --text-muted: #606070; --text-faint: #b5b5b5; --interactive-accent: #7255d1; background: #e7e7ed; }
 * { box-sizing: border-box; }
 button, textarea { color: var(--text-normal); font: inherit; }
 button { min-width: 44px; padding: 5px 8px; border: 1px solid var(--background-modifier-border); border-radius: 5px; background: var(--background-secondary); }
@@ -40,6 +42,8 @@ input[type=range]::-webkit-slider-runnable-track { height: 5px; background: red;
 input[type=range]::-webkit-slider-thumb { width: 24px; height: 24px; }
 .pi4obsidian-chat.browser-fixture { position: absolute; left: 32px; top: 24px; height: 650px; background: var(--background-primary); }
 .model-settings-fixture { position: absolute; left: 500px; top: 24px; width: 468px; padding: 16px; background: var(--background-primary); }
+.pi4obsidian-chat.tabs-browser-fixture { position: absolute; left: 32px; top: 24px; height: auto; background: var(--background-primary); }
+.tabs-browser-fixture > :not(.pi-chat-tabs) { display: none !important; }
 /* Representative host overrides, like a theme that right-aligns selects. */
 .model-settings-fixture select { text-align: right; padding: 9px 30px; border: 0; box-shadow: 0 1px 2px #0005; }
 .model-settings-fixture input[type=search] { font-size: 12px; border-radius: 2px; }
@@ -124,7 +128,7 @@ try {
     assert.deepEqual(settings[1], settings[2], 'default effort and search should have the same size and styling');
     assert.equal(settings[0].align, 'start');
     assert.match(settings[0].border, /^1px solid /);
-    const toolbar = await evaluate(`Array.from(document.querySelectorAll('.pi-chat-actions :is(button, select)'), (el) => {
+    const toolbar = await evaluate(`Array.from(document.querySelectorAll('.browser-fixture .pi-chat-actions :is(button, select)'), (el) => {
       const { top, height } = el.getBoundingClientRect();
       const css = getComputedStyle(el);
       const arrow = el.matches('select') ? el.parentElement : el;
@@ -284,7 +288,65 @@ try {
     assert.equal(await evaluate('pickerFixture.calls.length'), 2);
     await page('Input.dispatchMouseEvent', { type: 'mouseReleased', x: target.x, y: target.y, button: 'left', buttons: 0, clickCount: 1 });
     assert.deepEqual(await evaluate('pickerFixture.calls'), [levels.at(-1), levels.at(-2), levels[0]]);
-    results.push({ theme: mode, adaptiveWidths: { short: short.width, long: long.width, narrow: narrow.width }, nodes: geometry.nodes });
+    // The actual ChatView tab strip: only its state source is a presentation fixture.
+    await evaluate(`tabFixture.show(${JSON.stringify(mode)}).then(() => { tabFixture.width(480); document.activeElement?.blur(); })`);
+    await page('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 10, y: 10 });
+    const tabGeometry = await evaluate(`(() => {
+      const panel = document.querySelector('.tabs-browser-fixture');
+      const bar = panel.querySelector('.pi-chat-tabs');
+      const rows = [...bar.querySelectorAll('.pi-chat-tab')].map(row => {
+        const select = row.querySelector('[role=tab]'), close = row.querySelector('.pi-chat-tab-close'), status = row.querySelector('.pi-chat-tab-status');
+        const rect = row.getBoundingClientRect(), label = select.getBoundingClientRect(), cross = close.getBoundingClientRect(), css = getComputedStyle(row);
+        return { x: rect.x, y: rect.y, width: rect.width, height: rect.height, right: rect.right, background: css.backgroundColor, color: css.color, radius: css.borderRadius, border: css.borderTopWidth, direction: getComputedStyle(select).flexDirection, closeLeft: cross.left, labelLeft: label.left, closeOpacity: getComputedStyle(close).opacity, statusClip: getComputedStyle(status).clipPath };
+      });
+      const add = bar.querySelector('.pi-chat-new-tab').getBoundingClientRect();
+      return { rows, add: { left: add.left, right: add.right, width: add.width, height: add.height }, barRight: bar.getBoundingClientRect().right, overflowY: getComputedStyle(bar).overflowY, icons: bar.querySelectorAll('svg, img, .svg-icon').length };
+    })()`);
+    assert.equal(tabGeometry.icons, 0, 'session tabs have no brand/model icons');
+    assert.equal(tabGeometry.overflowY, 'hidden', 'the one-line strip must not show a vertical scrollbar');
+    assert.equal(tabGeometry.rows.length, 3);
+    for (const row of tabGeometry.rows) {
+      assert.equal(row.height, 28); assert.equal(row.width, 128); assert.equal(row.radius, '5px');
+      assert.equal(row.border, '0px'); assert.equal(row.direction, 'row');
+      assert(row.closeLeft < row.labelLeft, 'close control sits to the left of the title');
+      assert.equal(row.closeOpacity, '0'); assert.equal(row.statusClip, 'inset(50%)');
+    }
+    assert.equal(tabGeometry.rows[0].background, 'rgba(0, 0, 0, 0)');
+    assert.notEqual(tabGeometry.rows[2].background, 'rgba(0, 0, 0, 0)');
+    assert.notEqual(tabGeometry.rows[0].color, tabGeometry.rows[2].color);
+    assert.equal(tabGeometry.add.left - tabGeometry.rows[2].right, 4);
+    assert.equal(tabGeometry.add.height, 28); assert.equal(tabGeometry.add.width, 28);
+    assert(tabGeometry.add.right <= tabGeometry.barRight);
+    const hoverTab = tabGeometry.rows[1];
+    await page('Input.dispatchMouseEvent', { type: 'mouseMoved', x: hoverTab.x + 64, y: hoverTab.y + 14 });
+    const hoverTabStyle = await evaluate(`(() => { const row = document.querySelectorAll('.tabs-browser-fixture .pi-chat-tab')[1]; return { background: getComputedStyle(row).backgroundColor, opacity: getComputedStyle(row.querySelector('.pi-chat-tab-close')).opacity, left: row.querySelector('[role=tab]').getBoundingClientRect().left }; })()`);
+    assert.notEqual(hoverTabStyle.background, 'rgba(0, 0, 0, 0)');
+    assert.notEqual(hoverTabStyle.background, 'rgb(255, 0, 0)');
+    assert.equal(hoverTabStyle.opacity, '1'); assert.equal(hoverTabStyle.left, hoverTab.labelLeft);
+    const tabClip = await evaluate(`(() => { const { x, y, width, height } = document.querySelector('.tabs-browser-fixture').getBoundingClientRect(); return { x, y, width, height, scale: 2 }; })()`);
+    const tabShot = await page('Page.captureScreenshot', { format: 'png', clip: tabClip });
+    await writeFile(join(artifacts, `${mode}-tabs.png`), Buffer.from(tabShot.data, 'base64'));
+    await page('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 10, y: 10 });
+    const focusedTabs = await evaluate(`(() => {
+      const tabs = document.querySelectorAll('.tabs-browser-fixture [role=tab]');
+      tabs[0].focus();
+      const closeVisible = getComputedStyle(tabs[0].parentElement.querySelector('.pi-chat-tab-close')).opacity;
+      tabs[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+      return { closeVisible, endSelected: tabs[2].getAttribute('aria-selected'), focused: document.activeElement === tabs[2] };
+    })()`);
+    assert.deepEqual(focusedTabs, { closeVisible: '1', endSelected: 'true', focused: true });
+    await evaluate(`tabFixture.title('很长的会话标题'.repeat(40)); tabFixture.attention(); tabFixture.width(270)`);
+    const narrowTabs = await evaluate(`(() => {
+      const panel = document.querySelector('.tabs-browser-fixture'), bar = panel.querySelector('.pi-chat-tabs');
+      const title = bar.querySelector('.pi-chat-tab-title'), status = bar.querySelector('.pi-chat-tab-status');
+      bar.scrollLeft = bar.scrollWidth;
+      return { overflowing: bar.scrollWidth > bar.clientWidth, truncated: title.scrollWidth > title.clientWidth, statusPosition: getComputedStyle(status).position, statusHeight: status.getBoundingClientRect().height, rowHeight: title.closest('.pi-chat-tab').getBoundingClientRect().height, addRight: bar.querySelector('.pi-chat-new-tab').getBoundingClientRect().right, right: bar.getBoundingClientRect().right };
+    })()`);
+    assert(narrowTabs.overflowing && narrowTabs.truncated);
+    assert.equal(narrowTabs.statusPosition, 'static');
+    assert(narrowTabs.statusHeight <= narrowTabs.rowHeight, 'pending interaction remains an inline text hint');
+    assert(narrowTabs.addRight <= narrowTabs.right + 1, 'last + remains reachable by horizontal scrolling');
+    results.push({ theme: mode, adaptiveWidths: { short: short.width, long: long.width, narrow: narrow.width }, nodes: geometry.nodes, tabs: tabGeometry });
   }
   await writeFile(join(artifacts, 'results.json'), JSON.stringify({ browser: version.product, results }, null, 2));
   console.log(`Browser layout, pointer drag and keyboard checks passed in dark/light themes (${version.product}).\nArtifacts: ${artifacts}`);
