@@ -9,6 +9,7 @@
     "build": "node esbuild.config.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:browser": "node tests/browser/model-picker.mjs",
     "check": "npm run typecheck && npm test && npm run build"
   },
   "engines": {

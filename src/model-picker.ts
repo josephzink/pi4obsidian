@@ -18,6 +18,7 @@ export class ModelPicker {
   private listKey = '';
   private footerKey = '';
   private pendingFocus?: string;
+  private cancelEffortDrag?: () => void;
   private cleanup: (() => void)[] = [];
   private readonly id = `pi-model-picker-${++nextPickerId}`;
 
@@ -75,6 +76,7 @@ export class ModelPicker {
   }
 
   hide(focus = false): void {
+    this.cancelEffortDrag?.();
     this.card?.remove();
     this.card = this.list = this.footer = this.status = undefined;
     this.refresh = undefined;
@@ -121,7 +123,7 @@ export class ModelPicker {
     const currentNote = models.current && !groups.some(([, items]) => items.some((item) => modelKey(item) === modelKey(models.current)))
       ? `当前：${models.current.name} · ${models.current.provider}/${models.current.id}（未在此列表中）` : '';
     this.status!.textContent = state.configuration === 'models' ? '正在向 Pi 查询并确认…'
-      : [models.error ?? models.notice ?? '选择模型后可在下方调整 effort。', currentNote].filter(Boolean).join('\n');
+      : [models.error ?? models.notice ?? '拖动预览 effort，松开后应用。', currentNote].filter(Boolean).join('\n');
     this.status!.classList.toggle('pi-chat-error', !!models.error);
     const key = JSON.stringify([groups, models.current, locked]);
     if (key !== this.listKey) {
@@ -156,43 +158,101 @@ export class ModelPicker {
 
   private renderEffort(locked: boolean): void {
     const { levels, thinkingLevel } = this.state!.models;
-    const key = JSON.stringify([levels, thinkingLevel, locked]);
+    const key = JSON.stringify([modelKey(this.state!.models.current), levels, thinkingLevel, locked]);
     if (key === this.footerKey) return;
     this.footerKey = key;
+    this.cancelEffortDrag?.();
     this.footer!.empty();
     this.footer!.createEl('label', { cls: 'pi-effort-heading', text: 'Effort', attr: { id: `${this.id}-effort-label`, for: `${this.id}-range` } });
-    const slider = this.footer!.createDiv({ cls: 'pi-effort-slider' });
-    slider.style.setProperty('--effort-count', String(Math.max(1, levels.length)));
+    const row = this.footer!.createDiv({ cls: 'pi-effort-control' });
+    const slider = row.createDiv({ cls: 'pi-effort-slider' });
+    slider.dataset.single = String(levels.length < 2);
+    slider.dataset.empty = String(!levels.length);
+    // The input provides slider semantics and native keyboard behavior. Pointer
+    // snapping and all visuals are independent of host range pseudo styles.
+    const visual = slider.createDiv({ cls: 'pi-effort-visual', attr: { 'aria-hidden': 'true' } });
+    const rail = visual.createDiv({ cls: 'pi-effort-rail' });
+    rail.createDiv({ cls: 'pi-effort-fill' });
+    const position = (index: number) => `${levels.length > 1 ? Math.max(0, index) / (levels.length - 1) * 100 : 50}%`;
+    const nodes = levels.map((level, index) => {
+      const node = visual.createSpan({ cls: 'pi-effort-node' });
+      node.dataset.level = level;
+      node.style.left = position(index);
+      return node;
+    });
+    visual.createSpan({ cls: 'pi-effort-thumb' });
     const range = slider.createEl('input', { cls: 'pi-effort-range', attr: { id: `${this.id}-range`, type: 'range', min: '0', max: String(Math.max(0, levels.length - 1)), step: '1', 'aria-labelledby': `${this.id}-effort-label` } });
     const actual = levels.indexOf(thinkingLevel ?? '');
     range.disabled = locked || levels.length < 2 || actual < 0;
-    const nodes = slider.createDiv({ cls: 'pi-effort-nodes' });
-    const buttons = levels.map((level, index) => {
-      const node = nodes.createEl('button', { cls: 'pi-effort-node', text: level, attr: { type: 'button', 'aria-pressed': String(level === thinkingLevel) } });
-      node.disabled = range.disabled;
-      node.onclick = () => this.commitEffort(index, slider);
-      return node;
-    });
-    const status = this.footer!.createDiv({ cls: 'pi-effort-status', attr: { role: 'status' } });
+    slider.dataset.disabled = String(range.disabled);
+    const readout = row.createDiv({ cls: 'pi-effort-readout' });
+    // Overlay hidden labels to reserve their widest *rendered* width, not the
+    // longest string length. The rail must not move while preview text changes.
+    const size = readout.createSpan({ cls: 'pi-effort-value-size', attr: { 'aria-hidden': 'true' } });
+    for (const level of new Set([...levels, thinkingLevel ?? '—'])) size.createSpan({ text: level });
+    const value = readout.createEl('output', { cls: 'pi-effort-value', attr: { for: range.id, 'aria-live': 'polite' } });
     const preview = (index: number) => {
       range.value = String(Math.max(0, index));
-      const level = levels[index] ?? thinkingLevel ?? 'Pi 未报告';
+      const level = levels[index] ?? thinkingLevel ?? '—';
       const pending = index !== actual;
       range.setAttribute('aria-valuetext', pending ? `${level}（松开以应用，当前 ${thinkingLevel}）` : level);
-      slider.style.setProperty('--effort-fill', `${levels.length > 1 ? Math.max(0, index) / (levels.length - 1) * 100 : 0}%`);
-      buttons.forEach((button, i) => button.classList.toggle('is-preview', i === index));
-      status.textContent = pending ? `松开以应用 ${level} · 当前 ${thinkingLevel}` : levels.length === 1 ? `Pi 仅支持 ${level}` : actual < 0 ? '当前 effort 能力未确认，请刷新。' : `当前 ${level}`;
+      slider.style.setProperty('--effort-position', position(index));
+      nodes.forEach((node, i) => node.classList.toggle('is-preview', i === index));
+      value.textContent = level;
+      value.dataset.preview = String(pending);
     };
     preview(actual);
-    range.oninput = () => preview(Number(range.value));
-    range.onchange = () => { const index = Number(range.value); preview(actual); this.commitEffort(index, slider); };
+    let dragging = false;
+    let submitted: number | undefined;
+    const submit = () => {
+      const index = Number(range.value);
+      if (index === submitted) return;
+      submitted = index;
+      this.commitEffort(index, slider);
+    };
+    range.oninput = () => { submitted = undefined; preview(Number(range.value)); };
+    range.onchange = () => { if (!dragging) submit(); };
+    range.addEventListener('pointerdown', (event) => {
+      if (!this.card || !this.footer?.contains(slider) || range.disabled || event.button !== 0) return;
+      // A range track press can emit change immediately or not start a drag at
+      // all. Own pointer snapping; keep native input/change for keyboard/AT.
+      event.preventDefault();
+      this.cancelEffortDrag?.();
+      range.focus({ preventScroll: true });
+      dragging = true;
+      submitted = undefined;
+      const doc = range.ownerDocument;
+      const point = (next: PointerEvent) => {
+        const bounds = visual.getBoundingClientRect();
+        if (bounds.width > 0) preview(Math.round(Math.max(0, Math.min(1, (next.clientX - bounds.left) / bounds.width)) * (levels.length - 1)));
+      };
+      const move = (next: PointerEvent) => { if (next.pointerId === event.pointerId) point(next); };
+      const cleanup = () => {
+        dragging = false;
+        doc.removeEventListener('pointermove', move, true);
+        doc.removeEventListener('pointerup', finish, true);
+        doc.removeEventListener('pointercancel', cancelled, true);
+        if (this.cancelEffortDrag === cancel) this.cancelEffortDrag = undefined;
+      };
+      const cancel = () => { cleanup(); preview(actual); };
+      const cancelled = (next: PointerEvent) => { if (next.pointerId === event.pointerId) cancel(); };
+      const finish = (next: PointerEvent) => {
+        if (next.pointerId !== event.pointerId) return;
+        point(next); cleanup(); submit();
+      };
+      doc.addEventListener('pointermove', move, true);
+      doc.addEventListener('pointerup', finish, true);
+      doc.addEventListener('pointercancel', cancelled, true);
+      this.cancelEffortDrag = cancel;
+      point(event);
+    });
   }
 
   private commitEffort(index: number, source: HTMLElement): void {
     if (!this.card || !this.footer?.contains(source)) return;
     const state = this.state!;
     const level = state.models.levels[index];
-    if (!level || state.phase !== 'idle' || state.models.error || state.models.uncertain) return;
+    if (!level || level === state.models.thinkingLevel || state.phase !== 'idle' || state.models.error || state.models.uncertain) return;
     this.pendingFocus = 'effort';
     this.actions.effort(level);
   }

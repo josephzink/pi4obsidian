@@ -1,0 +1,180 @@
+// Optional CDP check without an added browser/driver dependency. Uses an isolated Chrome profile
+// and a loopback-only fixture, never the user's Obsidian/Vault or browser profile.
+import { build } from 'esbuild';
+import { strict as assert } from 'node:assert';
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
+
+const chrome = process.env.CHROME_PATH ?? (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : '/usr/bin/chromium');
+await access(chrome).catch(() => { throw new Error('Set CHROME_PATH to an installed Chrome/Chromium executable. No browser is downloaded.'); });
+const artifacts = process.env.PI4OBSIDIAN_BROWSER_ARTIFACTS ?? await mkdtemp(join(tmpdir(), 'pi4obsidian-model-picker-'));
+await mkdir(artifacts, { recursive: true });
+const profile = await mkdtemp(join(tmpdir(), 'pi4obsidian-browser-profile-'));
+console.log(`Browser fixture artifacts: ${artifacts}`);
+const css = await readFile(new URL('../../styles.css', import.meta.url), 'utf8');
+const bundle = await build({
+  entryPoints: [fileURLToPath(new URL('./model-picker-fixture.ts', import.meta.url))],
+  bundle: true, write: false, format: 'iife', platform: 'browser',
+  plugins: [{ name: 'unused-node-imports', setup(builder) {
+    // The fixture uses only pure UI exports. Mark unused Node imports as pure so
+    // tree shaking can remove them, without replacing any production UI behavior.
+    builder.onResolve({ filter: /^node:/ }, ({ path }) => ({ path, external: true, sideEffects: false }));
+  } }],
+});
+const theme = `
+body { --background-primary: #202024; --background-secondary: #2b2b30; --background-modifier-border: #50505b; --text-normal: #e6e6ec; --text-muted: #adadbb; --text-error: #ff8080; --interactive-accent: #a38aff; --shadow-s: 0 8px 28px #0005; --font-smallest: 12px; margin: 0; background: #161619; color: var(--text-normal); font: 14px -apple-system, sans-serif; }
+body[data-theme=light] { --background-primary: #fff; --background-secondary: #f1f1f5; --background-modifier-border: #a9a9b3; --text-normal: #24242c; --text-muted: #606070; --interactive-accent: #7255d1; background: #e7e7ed; }
+* { box-sizing: border-box; }
+button, textarea { color: var(--text-normal); font: inherit; }
+button { min-width: 44px; padding: 5px 8px; border: 1px solid var(--background-modifier-border); border-radius: 5px; background: var(--background-secondary); }
+button:disabled { opacity: .6; }
+textarea { width: 100%; background: var(--background-primary); }
+/* Representative host range styles must not control the visible track/ticks. */
+input[type=range] { width: 130px; height: 18px; margin: 5px; }
+input[type=range]::-webkit-slider-runnable-track { height: 5px; background: red; }
+input[type=range]::-webkit-slider-thumb { width: 24px; height: 24px; }
+.pi4obsidian-chat.browser-fixture { position: absolute; left: 32px; top: 24px; height: 650px; background: var(--background-primary); }
+`;
+const html = `<!doctype html><meta charset="utf-8"><style>${theme}\n${css}</style><body><script>${bundle.outputFiles[0].text}</script>`;
+const server = createServer((request, response) => {
+  if (request.url !== '/') { response.writeHead(404).end(); return; }
+  response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(html);
+});
+await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+const child = spawn(chrome, ['--headless=new', `--user-data-dir=${profile}`, '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1', '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-extensions', '--disable-sync', '--disable-component-update', '--use-mock-keychain', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'], env: { PATH: process.env.PATH, HOME: profile, USERPROFILE: profile, TMPDIR: tmpdir(), SystemRoot: process.env.SystemRoot, DISPLAY: process.env.DISPLAY, LANG: 'en_US.UTF-8' } });
+let startupError;
+child.on('error', (error) => { startupError = error; });
+child.stderr.on('data', () => {});
+let socket;
+let sequence = 0;
+const pending = new Map();
+async function until(check, timeout = 10_000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    const result = await check();
+    if (result) return result;
+    await delay(30);
+  }
+  throw new Error('Browser fixture timed out.');
+}
+function request(method, params = {}, sessionId) {
+  const id = ++sequence;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error(`CDP timeout: ${method}`)); }, 5_000);
+    pending.set(id, { resolve, reject, timer });
+    socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+  });
+}
+try {
+  const lines = await until(async () => {
+    if (startupError) throw startupError;
+    if (child.exitCode !== null) throw new Error('Chrome exited before its isolated debugging endpoint was ready.');
+    return readFile(join(profile, 'DevToolsActivePort'), 'utf8').then((text) => text.trim().split('\n')).catch(() => undefined);
+  });
+  socket = new WebSocket(`ws://127.0.0.1:${lines[0]}${lines[1]}`);
+  await new Promise((resolve, reject) => { socket.addEventListener('open', resolve, { once: true }); socket.addEventListener('error', reject, { once: true }); });
+  socket.addEventListener('message', ({ data }) => {
+    const record = JSON.parse(String(data));
+    const waiting = pending.get(record.id);
+    if (!waiting) return;
+    pending.delete(record.id); clearTimeout(waiting.timer);
+    if (record.error) waiting.reject(new Error(record.error.message)); else waiting.resolve(record.result);
+  });
+  socket.addEventListener('close', () => {
+    for (const waiting of pending.values()) { clearTimeout(waiting.timer); waiting.reject(new Error('Browser closed.')); }
+    pending.clear();
+  });
+  const version = await request('Browser.getVersion');
+  const { targetId } = await request('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await request('Target.attachToTarget', { targetId, flatten: true });
+  const page = (method, params) => request(method, params, sessionId);
+  const evaluate = async (expression) => {
+    const result = await page('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+    if (result.exceptionDetails) throw new Error(result.exceptionDetails.text + ': ' + result.exceptionDetails.exception?.description);
+    return result.result.value;
+  };
+  await page('Page.enable');
+  await page('Emulation.setDeviceMetricsOverride', { width: 1000, height: 760, deviceScaleFactor: 1, mobile: false });
+  await page('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` });
+  await until(() => evaluate('!!window.pickerFixture'));
+  const results = [];
+  for (const mode of ['dark', 'light']) {
+    await evaluate(`pickerFixture.reset(${JSON.stringify(mode)}); pickerFixture.name('Mini')`);
+    const measure = () => evaluate(`(() => { const anchor = document.querySelector('.pi-chat-model-trigger').getBoundingClientRect(); const actions = document.querySelector('.pi-chat-actions').getBoundingClientRect(); const send = document.querySelector('.pi-chat-actions > button:last-child').getBoundingClientRect(); return { width: anchor.width, right: anchor.right, sendRight: send.right, available: actions.width }; })()`);
+    const short = await measure();
+    assert(short.width < short.available / 2, 'short model trigger must fit content, not fill the row');
+    await evaluate(`pickerFixture.name('A very long model name '.repeat(20))`);
+    const long = await measure();
+    assert(long.width > short.width, 'model trigger must adapt to the name');
+    assert(Math.abs(long.sendRight - short.sendRight) < 1, 'long names must not push Send outside the composer');
+    await evaluate(`pickerFixture.width(270)`);
+    const narrow = await measure();
+    assert(narrow.width < narrow.available, 'narrow composer still reserves room for actions');
+    await evaluate(`pickerFixture.width(430); pickerFixture.name('GPT-5.4'); pickerFixture.open()`);
+    const geometry = await evaluate(`(() => {
+      const slider = document.querySelector('.pi-effort-slider').getBoundingClientRect();
+      const range = document.querySelector('.pi-effort-range').getBoundingClientRect();
+      const value = document.querySelector('.pi-effort-value').getBoundingClientRect();
+      const nodes = [...document.querySelectorAll('.pi-effort-node')].map(node => { const rect = node.getBoundingClientRect(); const css = getComputedStyle(node); return { x: rect.x + rect.width / 2, width: rect.width, height: rect.height, display: css.display, border: css.borderTopWidth, text: node.textContent }; });
+      return { x: range.x + 8, span: range.width - 16, y: range.y + range.height / 2, width: slider.width, readoutLeft: value.left, sliderRight: slider.right, nodes, oldLabels: !!document.querySelector('.pi-effort-status, .pi-effort-nodes') };
+    })()`);
+    const levels = await evaluate('pickerFixture.levels');
+    assert.equal(geometry.nodes.length, levels.length);
+    assert(!geometry.oldLabels, 'no labels/status row under the track');
+    assert(geometry.readoutLeft > geometry.sliderRight, 'effort readout must be to the right of the rail');
+    geometry.nodes.forEach((node, index) => {
+      assert(node.width >= 8 && node.height >= 8 && node.display !== 'none' && node.border === '2px', 'visible independent node element');
+      assert.equal(node.text, '');
+      assert(Math.abs(node.x - (geometry.x + geometry.span * index / (levels.length - 1))) < 1, 'node must align with its slider stop');
+    });
+    const initialShot = await page('Page.captureScreenshot', { format: 'png' });
+    await writeFile(join(artifacts, `${mode}-initial.png`), Buffer.from(initialShot.data, 'base64'));
+    await writeFile(join(artifacts, `${mode}-geometry.json`), JSON.stringify(geometry));
+    const start = geometry.x + geometry.span * levels.indexOf('low') / (levels.length - 1);
+    await page('Input.dispatchMouseEvent', { type: 'mouseMoved', x: start, y: geometry.y });
+    await page('Input.dispatchMouseEvent', { type: 'mousePressed', x: start, y: geometry.y, button: 'left', buttons: 1, clickCount: 1 });
+    for (const [index, level] of levels.entries()) {
+      await page('Input.dispatchMouseEvent', { type: 'mouseMoved', x: geometry.x + geometry.span * index / (levels.length - 1), y: geometry.y, buttons: 1 });
+      await until(() => evaluate(`document.querySelector('.pi-effort-value').textContent === ${JSON.stringify(level)}`)).catch(async () => {
+        throw new Error(`Pointer drag did not reach ${level}: ${JSON.stringify(await evaluate('pickerFixture.events'))}`);
+      });
+      assert.equal(await evaluate(`document.querySelector('.pi-chat-model-effort').textContent`), 'low', 'preview must not masquerade as effective effort: ' + JSON.stringify(await evaluate('pickerFixture.events')));
+      assert.equal(await evaluate('pickerFixture.calls.length'), 0, 'drag must not submit intermediate nodes');
+      assert(Math.abs(await evaluate(`document.querySelector('.pi-effort-slider').getBoundingClientRect().width`) - geometry.width) < 1, 'preview labels must not resize the rail');
+    }
+    await page('Input.dispatchMouseEvent', { type: 'mouseReleased', x: geometry.x + geometry.span, y: geometry.y, button: 'left', buttons: 0, clickCount: 1 });
+    await until(() => evaluate(`document.querySelector('.pi-chat-model-effort').textContent === ${JSON.stringify(levels.at(-1))}`));
+    assert.deepEqual(await evaluate('pickerFixture.calls'), [levels.at(-1)]);
+    const screenshot = await page('Page.captureScreenshot', { format: 'png' });
+    await writeFile(join(artifacts, `${mode}.png`), Buffer.from(screenshot.data, 'base64'));
+    // Keyboard still uses the native range semantics, independently of pointer snapping.
+    await page('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: 37 });
+    await page('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: 37 });
+    await until(() => evaluate(`document.querySelector('.pi-effort-value').textContent === ${JSON.stringify(levels.at(-2))}`));
+    assert.deepEqual(await evaluate('pickerFixture.calls'), [levels.at(-1), levels.at(-2)]);
+    // A track press previews immediately but must wait for release to submit.
+    const target = await evaluate(`(() => { const rect = document.querySelector('.pi-effort-range').getBoundingClientRect(); return { x: rect.x + 8, y: rect.y + rect.height / 2 }; })()`);
+    await page('Input.dispatchMouseEvent', { type: 'mousePressed', x: target.x, y: target.y, button: 'left', buttons: 1, clickCount: 1 });
+    assert.equal(await evaluate(`document.querySelector('.pi-effort-value').textContent`), levels[0]);
+    assert.equal(await evaluate('pickerFixture.calls.length'), 2);
+    await page('Input.dispatchMouseEvent', { type: 'mouseReleased', x: target.x, y: target.y, button: 'left', buttons: 0, clickCount: 1 });
+    assert.deepEqual(await evaluate('pickerFixture.calls'), [levels.at(-1), levels.at(-2), levels[0]]);
+    results.push({ theme: mode, adaptiveWidths: { short: short.width, long: long.width, narrow: narrow.width }, nodes: geometry.nodes });
+  }
+  await writeFile(join(artifacts, 'results.json'), JSON.stringify({ browser: version.product, results }, null, 2));
+  console.log(`Browser layout, pointer drag and keyboard checks passed in dark/light themes (${version.product}).\nArtifacts: ${artifacts}`);
+} finally {
+  if (socket?.readyState === WebSocket.OPEN) await request('Browser.close').catch(() => {});
+  socket?.close();
+  if (child.exitCode === null && child.signalCode === null) {
+    await Promise.race([new Promise((resolve) => child.once('exit', resolve)), delay(2_000)]);
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  }
+  await new Promise((resolve) => server.close(resolve));
+  await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}

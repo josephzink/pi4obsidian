@@ -43,6 +43,7 @@ function openCard() { trigger().click(); expect(card()).not.toBeNull(); return c
 function button(text: string) { return [...Array.from(root.querySelectorAll('button')), ...Array.from(card()?.querySelectorAll('button') ?? [])].find((item) => item.textContent === text)!; }
 function model(provider: string, id: string) { return Array.from(card()!.querySelectorAll<HTMLButtonElement>('[role=option]')).find((item) => item.dataset.model === key(provider, id))!; }
 function range() { return card()!.querySelector<HTMLInputElement>('input[type=range]')!; }
+function readout() { return card()!.querySelector<HTMLOutputElement>('.pi-effort-value')!; }
 async function settled() { await vi.waitFor(() => expect(chat.state.phase).toBe('idle')); }
 
 it('模型和更小字号 effort 常驻输入框左下角，点击出现按 provider 分组的 card 和底部节点滑块', async () => {
@@ -53,6 +54,9 @@ it('模型和更小字号 effort 常驻输入框左下角，点击出现按 prov
   expect(root.querySelector('.pi-chat-model-name')?.textContent).toBe('同名模型');
   expect(root.querySelector('.pi-chat-model-effort')?.textContent).toBe('off');
   expect(parseFloat(getComputedStyle(root.querySelector('.pi-chat-model-effort')!).fontSize)).toBeLessThan(parseFloat(getComputedStyle(root.querySelector('.pi-chat-model-name')!).fontSize));
+  expect(getComputedStyle(trigger()).flexGrow).toBe('0');
+  expect(getComputedStyle(trigger()).flexBasis).toBe('auto');
+  expect(getComputedStyle(root.querySelector('.pi-chat-model-effort')!).maxWidth).toBe('');
   const popup = openCard();
   expect(popup.parentElement).toBe(document.body);
   expect(popup.getAttribute('role')).toBe('dialog');
@@ -61,7 +65,11 @@ it('模型和更小字号 effort 常驻输入框左下角，点击出现按 prov
   expect(model('fixture', 'offline').getAttribute('aria-selected')).toBe('true');
   expect(model('other', 'offline').getAttribute('aria-selected')).toBe('false');
   expect(range().disabled).toBe(true);
-  expect(popup.querySelector('.pi-effort-node')?.textContent).toBe('off');
+  expect(popup.querySelector<HTMLElement>('.pi-effort-node')?.dataset.level).toBe('off');
+  expect(popup.querySelector('.pi-effort-node')?.textContent).toBe('');
+  expect(readout().textContent).toBe('off');
+  expect(popup.querySelector('.pi-effort-status')).toBeNull();
+  expect(popup.querySelector('.pi-effort-slider')!.compareDocumentPosition(readout()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(popup.querySelector('.pi-model-card-list')!.compareDocumentPosition(popup.querySelector('.pi-model-card-footer')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(popup.querySelector(`label[for="${range().id}"]`)?.textContent).toBe('Effort');
 });
@@ -79,19 +87,24 @@ it('选择模型后 card 保持打开并刷新真实 effort，拖动只预览，
   await settled();
   expect(card()).not.toBeNull();
   expect(root.querySelector('.pi-chat-model-name')?.textContent).toBe('思考模型');
-  expect(Array.from(card()!.querySelectorAll('.pi-effort-node')).map((item) => item.textContent)).toEqual(['off', 'low', 'high', 'pi-custom-level']);
+  expect(Array.from(card()!.querySelectorAll<HTMLElement>('.pi-effort-node')).map((item) => item.dataset.level)).toEqual(['off', 'low', 'high', 'pi-custom-level']);
+  expect(Array.from(card()!.querySelectorAll('.pi-effort-node')).every((item) => !item.textContent)).toBe(true);
   expect(range().disabled).toBe(false);
   const slider = range();
-  slider.value = '3';
-  slider.dispatchEvent(new Event('input', { bubbles: true }));
-  expect(chat.state.models.thinkingLevel).toBe('low');
-  expect(root.querySelector('.pi-chat-model-effort')?.textContent).toBe('low');
-  expect(card()?.textContent).toContain('松开以应用 pi-custom-level');
+  for (const [index, level] of chat.state.models.levels.entries()) {
+    slider.value = String(index);
+    slider.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(readout().textContent).toBe(level);
+    expect(chat.state.models.thinkingLevel).toBe('low');
+    expect(root.querySelector('.pi-chat-model-effort')?.textContent).toBe('low');
+  }
+  expect(slider.getAttribute('aria-valuetext')).toContain('松开以应用');
   slider.dispatchEvent(new Event('change', { bubbles: true }));
   expect(root.querySelector('.pi-chat-model-effort')?.textContent).toBe('low');
   await settled();
   expect(root.querySelector('.pi-chat-model-effort')?.textContent).toBe('pi-custom-level');
   expect(range().getAttribute('aria-valuetext')).toBe('pi-custom-level');
+  expect(readout().textContent).toBe('pi-custom-level');
   expect(chat.state.entries).toEqual([]);
 });
 
@@ -116,17 +129,22 @@ it('Escape 或关闭后迟到的滑块 change 不会提交旧预览，即使已�
   expect(range().value).toBe('1');
 });
 
-it('Pi 调整 effort 后按真实值回显，节点点击可用，不保留乐观 high 标签', async () => {
+it('Pi 调整 effort 后右侧值和滑块按真实值回显，不保留乐观 high 标签', async () => {
   await view.onClose();
   await mount('clamp');
   await chat.connect();
   openCard();
   model('fixture', 'reasoning').click();
   await settled();
-  Array.from(card()!.querySelectorAll<HTMLButtonElement>('.pi-effort-node')).find((item) => item.textContent === 'high')!.click();
+  const slider = range();
+  slider.value = '2';
+  slider.dispatchEvent(new Event('input', { bubbles: true }));
+  expect(readout().textContent).toBe('high');
+  slider.dispatchEvent(new Event('change', { bubbles: true }));
   await settled();
   expect(root.querySelector('.pi-chat-model-effort')?.textContent).toBe('low');
   expect(range().value).toBe('1');
+  expect(readout().textContent).toBe('low');
   expect(card()?.textContent).toContain('调整为 low');
 });
 

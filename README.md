@@ -83,8 +83,8 @@ pi-bridge.mjs
 
 ## 模型与思考等级
 
-- **输入框左下角**常驻当前模型名称和 effort（思考等级），effort 字号小于模型名称。点击展开向上优先的模型 card，模型按 **provider 分组**，含名称/ID 和当前选中标记；同名模型不会混淆。card 挂载到所属窗口 body，避免被输入框裁切，Esc、点击外部或移焦可关闭。
-- card **底部的节点式滑块**仅使用 Pi 返回的当前模型支持档位，可拖动、点击节点或使用原生滑块方向键。拖动只预览，松开/change 才提交；模型切换后 card 保持打开并刷新档位。若只支持 `off`，显示单节点并禁用切换，不根据模型名或 `reasoning` 推测等级。当前模型/effort 始终以 Pi 确认值显示，预览不冒充已生效。
+- **输入框左下角**常驻当前模型名称和 effort（思考等级），effort 字号小于模型名称。入口宽度随内容自适应，不撑满底栏；长名称仅在空间不足时省略，不挤走停止/发送按钮。点击展开向上优先的模型 card，模型按 **provider 分组**，含名称/ID 和当前选中标记；同名模型不会混淆。card 挂载到所属窗口 body，避免被输入框裁切，Esc、点击外部或移焦可关闭。
+- card **底部的节点式滑块**仅使用 Pi 返回的当前模型支持档位。轨道、节点和滑块是独立可见元素，不依赖原生 range 伪元素；删除节点下方的档位文字/重复读数，在**滑轨右侧**单独显示 effort，拖到哪个节点就即时显示对应值。右侧为预览，左下角仍是已生效值；松开指针才提交（包括点按轨道），键盘仍用原生 range 行为。读数区预留所有档位的实际文字宽度，不会一边拖一边挤动轨道。模型切换后刷新节点，单 `off` 档位居中且不可拖动，不猜测能力；关闭/取消/重建会取消旧手势，Pi 回显值始终优先。
 - **设置 → Pi for Obsidian → 模型配置**支持按 provider 分组多选，并按模型名称、ID 或 provider 搜索。搜索仅筛选展示，不丢失未匹配的选择。默认显示全部（包括以后新增的可用模型）；“清空选择”可显式保存空列表，“显示全部模型”恢复默认。已选但暂不可用的键保留，待 Pi 再次报告可用后出现。
 - 设置页复用当前聊天的 Pi 模型快照，**首次配置请先在聊天中连接 Pi**；可点击“打开 Pi 聊天”，返回设置后刷新。设置页不会另启 Pi 或隐藏批准信任；断开后仅显示本次插件加载期间的最后快照，不冒充实时目录。
 - 多选只控制 card 的**模型展示偏好**，不是工具权限或新供应商配置；仅在插件 `data.json` 保存 provider/ID 键。不会自动切换模型、修改全局默认或保存 effort；隐藏/清空当前模型后，左下角仍如实显示当前模型和 effort。保存偏好保留原 Pi 路径与其他设置，改路径也不会覆盖模型选择。
@@ -130,6 +130,16 @@ npm audit
 ```bash
 PI4OBSIDIAN_TEST_PI="$(command -v pi)" npm test -- tests/real-pi.test.ts
 ```
+
+可选浏览器布局/交互回归（需本机已安装 Chrome/Chromium，不下载浏览器）：
+
+```bash
+# macOS 默认使用 /Applications/Google Chrome.app；其他位置可指定 CHROME_PATH
+npm run test:browser
+# CHROME_PATH=/path/to/chromium npm run test:browser
+```
+
+此检查用临时浏览器配置与本地夹具验证深/浅色节点可见性、入口自适应宽度、右侧逐节点读数、真实指针拖动/释放与键盘行为，并输出临时截图路径。不使用生产浏览器配置、Obsidian Vault、凭据或模型；**不是实际 Obsidian GUI 验收**，不包含在默认 `npm run check` 中。
 
 真实 Obsidian GUI 与真实模型的手工验收见 [首轮对话](docs/validation/issue-2.md)、[笔记上下文](docs/validation/issue-3.md)、[会话管理](docs/validation/issue-4.md)、[三档权限](docs/validation/issue-5.md) 和 [模型/思考等级](docs/validation/issue-6.md)。#2–#5 已由用户报告测试通过并关闭；#6 待 GUI 实机验收。完整 MVP 的实机闭环属于 [#7](https://github.com/josephzink/pi4obsidian/issues/7)。
 
