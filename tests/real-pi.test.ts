@@ -17,6 +17,7 @@ let chat: ChatSession;
 let bridgeBuildDir: string;
 let server: Server;
 let modelRequests: number;
+let requestModels: string[];
 let toolReplies: { name: string; args: Record<string, unknown> }[][];
 
 beforeAll(async () => {
@@ -32,9 +33,13 @@ beforeEach(async () => {
   await mkdir(agentDir);
   modelRequests = 0;
   toolReplies = [];
+  requestModels = [];
   server = createServer((request, response) => {
-    request.resume();
+    let body = '';
+    request.setEncoding('utf8');
+    request.on('data', (chunk: string) => { body += chunk; });
     request.on('end', () => {
+      requestModels.push(String(JSON.parse(body).model));
       modelRequests++;
       response.writeHead(200, { 'Content-Type': 'text/event-stream' });
       const tools = toolReplies.shift() ?? [];
@@ -51,7 +56,10 @@ beforeEach(async () => {
   await writeFile(join(agentDir, 'models.json'), JSON.stringify({ providers: { fixture: {
     baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: 'fixture-not-a-real-key', api: 'openai-completions',
     models: [{ id: 'offline', name: 'Offline fixture', reasoning: false, input: ['text'], contextWindow: 8192, maxTokens: 128,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
+      { id: 'offline-reasoning', name: 'Offline reasoning fixture', reasoning: true, input: ['text'], contextWindow: 8192, maxTokens: 128,
+        thinkingLevelMap: { minimal: null, medium: null, xhigh: 'xhigh' },
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
   } } }));
   await writeFile(join(vault, '.pi', 'extensions', 'marker.ts'), "export default function(pi) { pi.on('session_start', (_, ctx) => ctx.ui.notify('PROJECT_EXECUTED')); }\n");
   const launcher = join(root, 'pi');
@@ -476,4 +484,69 @@ it('审批参数不会被后续工具钩子悄悄改成另一份写入内容', a
   // is ignored. Neither outcome may write content the user never approved.
   const written = await readFile(join(vault, 'immutable.md'), 'utf8').catch(() => undefined);
   expect([undefined, 'approved snapshot']).toContain(written);
+});
+
+it('真实 Pi 查询模型/能力并在原会话切换，下一条模型请求使用所选模型，恢复保留模型/等级但权限重置', async () => {
+  const settingsBefore = await readFile(join(agentDir, 'settings.json'), 'utf8');
+  const modelsBefore = await readFile(join(agentDir, 'models.json'), 'utf8');
+  await connectPolicyFixture();
+  expect(chat.state.models.current).toMatchObject({ provider: 'fixture', id: 'offline' });
+  expect(chat.state.models.levels).toEqual(['off']);
+  expect(chat.state.models.available).toEqual(expect.arrayContaining([
+    expect.objectContaining({ provider: 'fixture', id: 'offline' }),
+    expect.objectContaining({ provider: 'fixture', id: 'offline-reasoning' }),
+  ]));
+  const file = chat.state.sessionFile!;
+  await chat.send('先保存原会话');
+  await settled();
+  const requestsBeforeSwitch = modelRequests;
+  await chat.setPermissionMode('read-only');
+  await chat.setModel('fixture', 'offline-reasoning');
+  expect(chat.state.sessionFile).toBe(file);
+  expect(chat.state.permissionMode).toBe('read-only');
+  expect(chat.state.models.current?.id).toBe('offline-reasoning');
+  expect(chat.state.models.levels).toEqual(['off', 'low', 'high', 'xhigh']);
+  await chat.setThinkingLevel('off');
+  await chat.setThinkingLevel('high');
+  expect(chat.state.models.thinkingLevel).toBe('high');
+  expect(modelRequests).toBe(requestsBeforeSwitch);
+  await chat.send('在所选模型继续原会话');
+  await settled();
+  expect(requestModels.at(-1)).toBe('offline-reasoning');
+  await callTool('write', { path: '不应绕过权限.md', content: 'not allowed' });
+  await settled();
+  await expect(access(join(vault, '不应绕过权限.md'))).rejects.toThrow();
+  expect(toolResults().at(-1)).toMatchObject({ name: 'write', status: 'error', output: expect.stringContaining('只读模式阻止') });
+  const beforeRestore = await readFile(file, 'utf8');
+  const requestsBeforeRestore = modelRequests;
+  await chat.close();
+  await chat.restoreSession(file);
+  expect(chat.state.models.current?.id).toBe('offline-reasoning');
+  expect(chat.state.models.thinkingLevel).toBe('high');
+  expect(chat.state.models.levels).toEqual(['off', 'low', 'high', 'xhigh']);
+  expect(chat.state.permissionMode).toBe('pi-default');
+  expect(await readFile(file, 'utf8')).toBe(beforeRestore);
+  expect(modelRequests).toBe(requestsBeforeRestore);
+  await chat.setModel('fixture', 'offline');
+  expect(chat.state.models.thinkingLevel).toBe('off');
+  expect(chat.state.models.levels).toEqual(['off']);
+  await expect(chat.setThinkingLevel('high')).rejects.toThrow('不在 Pi 当前支持');
+  expect(await readFile(join(agentDir, 'settings.json'), 'utf8')).toBe(settingsBefore);
+  expect(await readFile(join(agentDir, 'models.json'), 'utf8')).toBe(modelsBefore);
+  await expect(access(join(agentDir, 'sessions'))).rejects.toThrow();
+});
+
+it('真实 Pi 扩展命令改变模型/等级后，前端查询实际状态，不让旧选择覆盖 Pi', async () => {
+  await connectPolicyFixture(`export default function(pi) {
+    pi.registerCommand('fixture-select-model', { handler: async (_, ctx) => {
+      const model = ctx.modelRegistry.find('fixture', 'offline-reasoning');
+      await pi.setModel(model); pi.setThinkingLevel('low');
+    } });
+  }`);
+  await chat.send('/fixture-select-model');
+  expect(chat.state.phase).toBe('idle');
+  expect(chat.state.models.current?.id).toBe('offline-reasoning');
+  expect(chat.state.models.thinkingLevel).toBe('low');
+  expect(chat.state.models.levels).toEqual(['off', 'low', 'high', 'xhigh']);
+  expect(modelRequests).toBe(0);
 });

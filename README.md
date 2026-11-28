@@ -2,7 +2,7 @@
 
 Obsidian 桌面端的轻量 Pi CLI 前端。复用本机 Pi 的登录、模型、工具、Skills 和配置，不嵌入终端，也不另做模型后端。
 
-> 当前实现包括 [首轮对话 #2](https://github.com/josephzink/pi4obsidian/issues/2)、[笔记上下文 #3](https://github.com/josephzink/pi4obsidian/issues/3)、[Vault 会话管理 #4](https://github.com/josephzink/pi4obsidian/issues/4) 和 [三档工具执行权限 #5](https://github.com/josephzink/pi4obsidian/issues/5)。#2–#4 已由用户报告通过；#5 已本地自动化验证，待 Obsidian 实机验收。模型与思考等级选择由 #6 实现。
+> 当前实现包括 [首轮对话 #2](https://github.com/josephzink/pi4obsidian/issues/2)、[笔记上下文 #3](https://github.com/josephzink/pi4obsidian/issues/3)、[Vault 会话管理 #4](https://github.com/josephzink/pi4obsidian/issues/4)、[三档工具执行权限 #5](https://github.com/josephzink/pi4obsidian/issues/5) 和 [模型与思考等级选择 #6](https://github.com/josephzink/pi4obsidian/issues/6)。#2–#5 已由用户报告通过；#6 已本地自动化验证，待 Obsidian 实机验收。完整交付与闭环验收属于 #7。
 
 ## 当前能力
 
@@ -14,11 +14,12 @@ Obsidian 桌面端的轻量 Pi CLI 前端。复用本机 Pi 的登录、模型�
 - 新会话的原生 JSONL 只保存在当前 Vault 根目录的 `.pi4obsidian/sessions/`，不混入终端 Pi 的默认会话历史。
 - 当前 Vault 的会话列表、新建、重启后恢复与续聊，历史消息和工具明确标记，不自动重放。
 - Pi 默认、只读、逐次确认三档工具策略；只在空闲时切换并等待 Pi 确认。实际工具调用与嵌套调用均受检查，不仅隐藏工具按钮。
+- 从 Pi 查询并选择可用模型及当前模型支持的思考等级；切换后读取实际结果，权限、草稿和历史范围保持不变。
 - 单个 Vault 只有一个活动连接；繁忙时必须先停止再切换，关闭最后一个聊天视图或禁用插件会停止任务并有序关闭 Pi。
 
 ## 要求
 
-- Obsidian 桌面端，本阶段先验证 macOS。清单最低版本是 1.5.0；**首轮功能已由用户报告实测通过**，不代表最低版本、其他平台及整个 MVP 已完整实测。
+- Obsidian 桌面端，本阶段先验证 macOS。清单最低版本是 1.5.0；**#2–#5 已由用户报告实测通过**，不代表最低版本、其他平台及整个 MVP 已完整实测。
 - 用户自行安装、登录并配置 Pi。当前只接受 Pi 1.7.x；自动化实测版本为 **1.7.0**，不是全版本兼容承诺。
 - Pi 自身所需的 Node.js 运行时仍由用户的 Pi 安装负责。插件不在 Obsidian 的 Electron 中加载整个 Pi SDK。
 
@@ -80,6 +81,15 @@ pi-bridge.mjs
 - 尚未由 Pi 落盘的空会话不出现在列表中。损坏、不可读或不支持的记录有独立提示，不妨碍正常记录；失效项可刷新后重新选择，不会被插件修复、删除或覆盖。
 - 当前恢复支持 Pi 原生 JSONL 版本 **3**、单文件最多 **64 MiB**，RPC 仍受有界记录大小限制。不迁移旧格式，不保证移动 Vault 或跨设备恢复；cwd 不匹配会拒绝，不自动改写历史或转用本机默认目录。
 
+## 模型与思考等级
+
+- 连接后，侧边栏的 **模型** 列出 Pi RPC 报告可用的模型，标签含名称和 `provider/id`，同名模型不会混淆。**思考等级**只使用 Pi 返回的当前模型支持项；若仅支持 `off`，显示该项并禁用切换，不根据模型名或 `reasoning` 字段自行推测等级。
+- 只在空闲时可选择或点击 **刷新模型**。调整期间禁止发送、权限变更和新建/恢复；先查询并复查空闲，再执行 `set_model` / `set_thinking_level`，之后重新读取当前模型、实际等级和能力。Pi 若调整等级，界面显示最终值和说明，不乐观保留请求值。
+- 切换不重启会话，不清除草稿上下文，不重置权限，也不改变 Vault 专用历史位置。模型和等级由 **Pi 原生会话**记录，恢复时查询 Pi 已恢复的值，不用前端旧缓存覆盖；新建使用 Pi 自身的默认设置。本插件不更改模型或思考等级的全局默认值。
+- 没有可用模型、失效选项或不支持的 RPC 会明确提示。当前模型即使不在可用列表中也保留显示为不可选的当前项。命令失败仍重新查询实际状态，不自动重试设置或发送任务；若实际状态无法确认，会禁用发送，需显式刷新或重新连接。仅可选能力查询失败、但当前状态仍已确认时，不影响原有对话。
+- 每轮最终结束、停止及扩展命令处理完毕后会读取新快照；空闲时收到思考等级变更事件也会刷新。**刷新模型**只查询当前 Pi 进程的可用快照，不执行登录、模型目录联网更新或配置重载；终端更改的配置若尚未被 Pi 加载，请断开再连接。
+- 插件没有供应商目录或凭据管理，不读写 `auth.json`、`models.json` 或供应商配置。前端模型状态只保留名称、provider、ID，不存储 Pi 模型对象里的端点、headers 等完整元数据。
+
 ## 权限、信任与数据
 
 会话中的 **权限模式** 下拉框提供三档，只在空闲时可切换；状态显示「已生效」才表示 Pi 已确认。每次连接、新建或恢复会话都从 **Pi 默认** 开始，不把上次选择存入插件设置或恢复为会话权限。
@@ -117,11 +127,11 @@ npm audit
 PI4OBSIDIAN_TEST_PI="$(command -v pi)" npm test -- tests/real-pi.test.ts
 ```
 
-真实 Obsidian GUI 与真实模型的手工验收见 [首轮对话](docs/validation/issue-2.md)、[笔记上下文](docs/validation/issue-3.md)、[会话管理](docs/validation/issue-4.md) 和 [三档权限](docs/validation/issue-5.md)。#2–#4 已由用户报告测试通过并关闭；#5 待 GUI 实机验收。完整 MVP 的实机闭环属于 [#7](https://github.com/josephzink/pi4obsidian/issues/7)。
+真实 Obsidian GUI 与真实模型的手工验收见 [首轮对话](docs/validation/issue-2.md)、[笔记上下文](docs/validation/issue-3.md)、[会话管理](docs/validation/issue-4.md)、[三档权限](docs/validation/issue-5.md) 和 [模型/思考等级](docs/validation/issue-6.md)。#2–#5 已由用户报告测试通过并关闭；#6 待 GUI 实机验收。完整 MVP 的实机闭环属于 [#7](https://github.com/josephzink/pi4obsidian/issues/7)。
 
 ## 实现说明
 
-主要入口为 `src/chat-session.ts`：连接、管理草稿上下文、发送、停止、响应交互、关闭，以及可观察会话状态。`src/obsidian-context.ts` 适配 Markdown 编辑器与 Vault 清单，`src/note-context.ts` 校验并读取笔记。`src/note-mention.ts` 提供输入框旁的笔记/目录选择，`src/context-path-card.ts` 提供标签上方的路径卡片（挂载到当前窗口 body，避免滚动容器裁切）；自动选区由 Obsidian 的 CodeMirror 更新事件驱动，不轮询笔记。CodeMirror 使用 Obsidian 提供的运行时，不打包另一份编辑器。视图只调用用户操作入口。`src/session-history.ts` 只在 Vault 专用范围内只读校验/列举原生 JSONL，并将 Pi 报告的当前分支转为历史展示；`src/context-prompt.ts` 共享 RPC 上下文封装和显示解包规则，避免发送与恢复样式不一致，不另建会话格式。`src/rpc-process.ts` 负责子进程、严格 JSONL、请求关联、超时与有序关闭。
+主要入口为 `src/chat-session.ts`：连接、管理草稿上下文、发送、停止、响应交互、关闭，以及可观察会话状态。`src/obsidian-context.ts` 适配 Markdown 编辑器与 Vault 清单，`src/note-context.ts` 校验并读取笔记。`src/note-mention.ts` 提供输入框旁的笔记/目录选择，`src/context-path-card.ts` 提供标签上方的路径卡片（挂载到当前窗口 body，避免滚动容器裁切）；自动选区由 Obsidian 的 CodeMirror 更新事件驱动，不轮询笔记。CodeMirror 使用 Obsidian 提供的运行时，不打包另一份编辑器。视图只调用用户操作入口。`src/session-history.ts` 只在 Vault 专用范围内只读校验/列举原生 JSONL，并将 Pi 报告的当前分支转为历史展示；`src/context-prompt.ts` 共享 RPC 上下文封装和显示解包规则，避免发送与恢复样式不一致，不另建会话格式。`src/rpc-process.ts` 负责子进程、严格 JSONL、请求关联、超时与有序关闭。`src/model-settings.ts` 仅解析 Pi 模型/能力响应与保留必要展示字段；查询和调整由同一 `ChatSession` 入口串行协调，不使用新的 Agent 后端。
 
 `pi-bridge.mjs` 是由用户 Pi 加载的小扩展。Pi 1.7 的首次启动信任判断发生在 RPC UI 就绪之前，因此桥接使用独立继承的双向描述符交换信任、就绪、策略确认与逐项工具审批，不读取 Pi 正常 stdin，也不通过可被任务文本调用的斜杠命令更改权限。`src/permission-policy.ts` 统一模式和内置读取来源识别，桥接在 Pi 的 `tool_call` 路径检查实际调用（含动态和嵌套调用），失联/运行时失效后拒绝调用；用户其他扩展的对话仍使用标准 RPC 协议，不伪造默认批准。自定义 Pi 包装程序需要保留继承的描述符，不能吞掉它或向标准输出写入非协议内容。
 

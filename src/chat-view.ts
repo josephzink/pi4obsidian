@@ -6,12 +6,13 @@ import { contextLabel } from './note-context';
 import { NoteMention } from './note-mention';
 import { ContextPathCard } from './context-path-card';
 import { isPermissionMode, permissionLabels, permissionModes } from './permission-policy';
+import { modelKey } from './model-settings';
 
 let nextViewId = 0;
 
 export const VIEW_TYPE = 'pi4obsidian-chat';
 const phases: Record<ChatState['phase'], string> = {
-  disconnected: '未连接', connecting: '启动中', idle: '可输入', preparing: '正在准备上下文', running: '运行中', waiting: '等待交互', stopping: '停止中', error: '连接失败', closing: '断开中', switching: '切换会话中', configuring: '切换权限中',
+  disconnected: '未连接', connecting: '启动中', idle: '可输入', preparing: '正在准备上下文', running: '运行中', waiting: '等待交互', stopping: '停止中', error: '连接失败', closing: '断开中', switching: '切换会话中', configuring: '调整会话设置中',
 };
 interface EntryElements {
   row: HTMLElement;
@@ -46,6 +47,11 @@ export class ChatView extends ItemView {
   private sessionTitle!: HTMLElement;
   private permissionSelect!: HTMLSelectElement;
   private permissionStatus!: HTMLElement;
+  private modelSelect!: HTMLSelectElement;
+  private thinkingSelect!: HTMLSelectElement;
+  private refreshModelsButton!: HTMLButtonElement;
+  private modelStatus!: HTMLElement;
+  private modelOptionsKey?: string;
   private historyKey?: string;
   private entries = new Map<string, EntryElements>();
   private dialogs = new Map<string, HTMLElement>();
@@ -65,6 +71,7 @@ export class ChatView extends ItemView {
     this.localError = undefined;
     this.contextKey = undefined;
     this.historyKey = undefined;
+    this.modelOptionsKey = undefined;
     this.contextPathCard?.destroy();
     this.contentEl.empty();
     this.contentEl.addClass('pi4obsidian-chat');
@@ -83,6 +90,13 @@ export class ChatView extends ItemView {
     this.refreshButton = this.historyPanel.createEl('button', { text: '刷新列表', attr: { type: 'button' } });
     this.historyStatus = this.historyPanel.createDiv({ cls: 'pi-chat-history-status', attr: { role: 'status' } });
     this.historyList = this.historyPanel.createDiv({ cls: 'pi-chat-history-list' });
+    const modelControls = this.contentEl.createDiv({ cls: 'pi-chat-model-controls' });
+    modelControls.createEl('label', { text: '模型', attr: { for: `${id}-model` } });
+    this.modelSelect = modelControls.createEl('select', { attr: { id: `${id}-model` } });
+    modelControls.createEl('label', { text: '思考等级', attr: { for: `${id}-thinking` } });
+    this.thinkingSelect = modelControls.createEl('select', { attr: { id: `${id}-thinking` } });
+    this.refreshModelsButton = modelControls.createEl('button', { text: '刷新模型', attr: { type: 'button' } });
+    this.modelStatus = this.contentEl.createDiv({ cls: 'pi-chat-model-status', attr: { role: 'status', 'aria-live': 'polite' } });
     const permissions = this.contentEl.createDiv({ cls: 'pi-chat-permissions' });
     permissions.createEl('label', { text: '权限模式', attr: { for: `${id}-permission` } });
     this.permissionSelect = permissions.createEl('select', { attr: { id: `${id}-permission` } });
@@ -123,7 +137,7 @@ export class ChatView extends ItemView {
       this.unsubscribe = this.chat.subscribe((state) => this.update(state));
     } catch (error) {
       this.showError(error);
-      for (const button of [this.connectButton, this.sendButton, this.stopButton, this.historyButton, this.newSessionButton, this.permissionSelect]) button.disabled = true;
+      for (const button of [this.connectButton, this.sendButton, this.stopButton, this.historyButton, this.newSessionButton, this.permissionSelect, this.modelSelect, this.thinkingSelect, this.refreshModelsButton]) button.disabled = true;
       return;
     }
     this.notePicker = new NoteMention(this.composer, inputArea, {
@@ -137,6 +151,17 @@ export class ChatView extends ItemView {
       this.historyButton.setAttribute('aria-expanded', String(!this.historyPanel.hidden));
       if (!this.historyPanel.hidden) this.run(() => this.chat!.refreshSessions());
     };
+    this.modelSelect.onchange = () => {
+      const selected = this.chat!.state.models.available.find((model) => modelKey(model) === this.modelSelect.value);
+      this.modelSelect.value = modelKey(this.chat!.state.models.current);
+      if (selected) this.run(() => this.chat!.setModel(selected.provider, selected.id));
+    };
+    this.thinkingSelect.onchange = () => {
+      const level = this.thinkingSelect.value;
+      this.thinkingSelect.value = this.chat!.state.models.thinkingLevel ?? '';
+      this.run(() => this.chat!.setThinkingLevel(level));
+    };
+    this.refreshModelsButton.onclick = () => this.run(() => this.chat!.refreshModels());
     this.permissionSelect.onchange = () => {
       const mode = this.permissionSelect.value;
       this.permissionSelect.value = this.chat!.state.permissionMode;
@@ -201,17 +226,18 @@ export class ChatView extends ItemView {
     this.errors.textContent = this.localError ?? state.error ?? '';
     this.connectButton.textContent = ['disconnected', 'error'].includes(state.phase) ? '连接 Pi（默认权限）' : '断开';
     this.connectButton.disabled = state.phase === 'closing';
-    this.sendButton.disabled = state.phase !== 'idle';
+    this.sendButton.disabled = state.phase !== 'idle' || state.models.uncertain === true || !state.models.current;
     this.stopButton.disabled = !['preparing', 'running'].includes(state.phase) && !(state.phase === 'waiting' && state.sessionFile);
     this.permissionSelect.value = state.permissionMode;
     this.permissionSelect.disabled = state.phase !== 'idle';
-    this.permissionStatus.textContent = state.phase === 'configuring' ? '等待 Pi 确认…'
+    this.permissionStatus.textContent = state.configuration === 'permission' ? '等待 Pi 确认…'
       : ['disconnected', 'error', 'closing'].includes(state.phase) ? '未生效 · 未连接'
         : state.phase === 'switching' || !state.sessionFile ? '等待连接确认…' : `已生效：${permissionLabels[state.permissionMode]}`;
     const contextLocked = ['preparing', 'closing', 'switching', 'configuring'].includes(state.phase);
     this.composer.readOnly = contextLocked;
     this.notePicker?.setDisabled(contextLocked);
     this.renderContexts(state.contexts, contextLocked);
+    this.renderModels(state);
     this.renderSessions(state);
     for (const [id, element] of this.dialogs) {
       if (!state.dialogs.some((dialog) => dialog.id === id)) { element.remove(); this.dialogs.delete(id); }
@@ -221,6 +247,43 @@ export class ChatView extends ItemView {
       this.renderTimer = undefined;
       if (this.latest && !this.closed) this.renderEntries(this.latest.entries);
     }, 50);
+  }
+
+  private renderModels(state: ChatState): void {
+    const models = state.models;
+    const key = JSON.stringify([models.current, models.available, models.levels, models.thinkingLevel]);
+    if (key !== this.modelOptionsKey) {
+      this.modelOptionsKey = key;
+      this.modelSelect.empty();
+      if (!models.current && !models.available.length) this.modelSelect.createEl('option', { text: '尚未读取模型', attr: { value: '' } });
+      const choices = [...models.available];
+      if (models.current && !choices.some((model) => modelKey(model) === modelKey(models.current))) choices.unshift(models.current);
+      for (const model of choices) {
+        const listed = models.available.some((item) => modelKey(item) === modelKey(model));
+        const option = this.modelSelect.createEl('option', {
+          text: `${model.name} · ${model.provider}/${model.id}${listed ? '' : '（当前，不在可用列表）'}`,
+          attr: { value: modelKey(model) },
+        });
+        option.disabled = !listed;
+      }
+      this.thinkingSelect.empty();
+      const levels = models.levels.includes(models.thinkingLevel ?? '') ? models.levels : [models.thinkingLevel ?? '', ...models.levels];
+      for (const level of levels) {
+        const option = this.thinkingSelect.createEl('option', { text: level || 'Pi 未报告', attr: { value: level } });
+        option.disabled = !models.levels.includes(level);
+      }
+    }
+    this.modelSelect.value = modelKey(models.current);
+    this.thinkingSelect.value = models.thinkingLevel ?? '';
+    const locked = state.phase !== 'idle' || !!models.error || models.uncertain === true;
+    this.modelSelect.disabled = locked || !models.available.length;
+    this.thinkingSelect.disabled = locked || models.levels.length < 2;
+    this.refreshModelsButton.disabled = state.phase !== 'idle';
+    const connected = !['disconnected', 'error', 'closing'].includes(state.phase) && !!state.sessionFile;
+    this.modelStatus.textContent = !connected ? '连接后读取 Pi 的模型与思考等级。'
+      : state.configuration === 'models' ? '正在向 Pi 查询并确认模型设置…'
+        : models.error ?? models.notice ?? (models.levels.length === 1 ? `Pi 已确认 · 思考等级仅支持 ${models.levels[0]}` : 'Pi 已确认模型与思考等级。');
+    this.modelStatus.classList.toggle('pi-chat-error', !!models.error && connected);
   }
 
   private renderSessions(state: ChatState): void {

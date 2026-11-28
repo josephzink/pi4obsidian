@@ -17,6 +17,20 @@ const persist = (entry) => {
   leafId = row.id;
   savedRecords.push(row);
 };
+const modelChoices = [
+  { provider: 'fixture', id: 'offline', name: '同名模型', headers: { Authorization: 'MODEL_METADATA_MUST_NOT_LEAK' } },
+  { provider: 'fixture', id: 'reasoning', name: '思考模型' },
+  { provider: 'other', id: 'offline', name: '同名模型' },
+];
+let model = savedRecords.filter((row) => row.type === 'model_change').map((row) => modelChoices.find((item) => item.provider === row.provider && item.id === row.modelId)).at(-1) ?? modelChoices[0];
+let thinkingLevel = savedRecords.filter((row) => row.type === 'thinking_level_change').at(-1)?.thinkingLevel ?? 'off';
+let changedModel = false;
+let modelQueries = 0;
+let stateQueries = 0;
+let rejectedState = false;
+let remoteBusy = process.env.FAKE_PI_MODELS === 'remote-busy';
+const levelsFor = () => model.id === 'reasoning' ? ['off', 'low', 'high', 'pi-custom-level'] : ['off'];
+const rejected = (command, error) => emit({ type: 'response', id: command.id, command: command.type, success: false, error });
 const control = new Socket({ fd: 3, readable: true, writable: true });
 const text = '你好 🌱\u2028第二行\u2029[[日常笔记]]';
 let saved = savedRecords.length > 0;
@@ -45,13 +59,51 @@ process.stdin.on('end', () => {
 
 function handle(command) {
   if (command.type === 'get_state') {
-    reply(command, { sessionFile: process.env.FAKE_PI_SESSION === 'outside' ? join(process.cwd(), 'other-session.jsonl') : sessionFile, sessionId, model: { provider: 'fixture', id: 'offline' }, isStreaming: busy });
+    stateQueries++;
+    if (changedModel && !rejectedState && process.env.FAKE_PI_MODELS === 'state-failure') {
+      rejectedState = true; rejected(command, 'cannot confirm actual model'); return;
+    }
+    reply(command, { sessionFile: process.env.FAKE_PI_SESSION === 'outside' ? join(process.cwd(), 'other-session.jsonl') : sessionFile, sessionId, model: process.env.FAKE_PI_MODELS === 'none' ? undefined : model, thinkingLevel, isStreaming: busy || (stateQueries > 2 && remoteBusy), pendingMessageCount: 0 });
+  } else if (command.type === 'get_available_models') {
+    modelQueries++;
+    if (process.env.FAKE_PI_MODELS === 'invalid-list') { reply(command, { models: [{}] }); return; }
+    if (modelQueries > 1 && process.env.FAKE_PI_MODELS === 'removed') { reply(command, { models: [modelChoices[0]] }); return; }
+    if (process.env.FAKE_PI_MODELS === 'unsupported') { rejected(command, 'Unknown command: get_available_models'); return; }
+    reply(command, { models: process.env.FAKE_PI_MODELS === 'empty' || (changedModel && process.env.FAKE_PI_MODELS === 'disappeared') ? [] : modelChoices });
+  } else if (command.type === 'get_available_thinking_levels') {
+    if (process.env.FAKE_PI_MODELS === 'invalid-levels') { reply(command, { levels: [null] }); return; }
+    if (process.env.FAKE_PI_MODELS === 'no-levels') { rejected(command, 'Unknown command: get_available_thinking_levels'); return; }
+    if (changedModel && process.env.FAKE_PI_MODELS === 'query-failure') { rejected(command, 'cannot query levels'); return; }
+    reply(command, { levels: levelsFor() });
+    if (process.env.FAKE_PI_MODELS === 'race-repeat' || (modelQueries === 1 && process.env.FAKE_PI_MODELS === 'race')) {
+      model = model.id === 'reasoning' ? modelChoices[0] : modelChoices[1];
+      thinkingLevel = model.id === 'reasoning' ? 'low' : 'off';
+    }
+  } else if (command.type === 'set_model') {
+    if (process.env.FAKE_PI_MODELS === 'silent') return;
+    if (process.env.FAKE_PI_MODELS === 'reject') { rejected(command, 'Model unavailable'); return; }
+    if (process.env.FAKE_PI_MODELS === 'unsupported-set') { rejected(command, 'Unknown command: set_model'); return; }
+    model = modelChoices.find((item) => item.provider === command.provider && item.id === command.modelId) ?? model;
+    thinkingLevel = model.id === 'reasoning' ? 'low' : 'off';
+    changedModel = true;
+    if (saved) { persist({ type: 'model_change', provider: model.provider, modelId: model.id }); persist({ type: 'thinking_level_change', thinkingLevel }); }
+    if (process.env.FAKE_PI_MODELS === 'partial-failure') { rejected(command, 'extension failed after changing model'); return; }
+    reply(command, model);
+  } else if (command.type === 'set_thinking_level') {
+    if (process.env.FAKE_PI_MODELS === 'reject-level') { rejected(command, 'level rejected'); return; }
+    thinkingLevel = process.env.FAKE_PI_MODELS === 'clamp' ? 'low' : command.level;
+    if (saved) persist({ type: 'thinking_level_change', thinkingLevel });
+    reply(command);
   } else if (command.type === 'get_entries') {
     reply(command, { entries: savedRecords.filter((row) => row.type !== 'session'), leafId });
   } else if (command.type === 'prompt') {
     if (command.message === 'invalid-json') { process.stdout.write('not json\n'); return; }
     if (command.message === 'policy-lost') { control.write(JSON.stringify({ type: 'permission_lost' }) + '\n'); return; }
     if (command.message === 'exit') { process.exit(17); }
+    if (command.message === 'reject-model-change') {
+      model = modelChoices[1]; thinkingLevel = 'low';
+      rejected(command, 'command failed after changing model'); return;
+    }
     if (command.message === 'reject') {
       emit({ type: 'response', id: command.id, command: 'prompt', success: false, error: `认证失败：${process.env.FIXTURE_API_KEY}` });
       return;
@@ -74,6 +126,8 @@ function handle(command) {
       appendFileSync(sessionFile, JSON.stringify(header) + '\n');
       savedRecords.push(header);
       saved = true;
+      persist({ type: 'model_change', provider: model.provider, modelId: model.id });
+      persist({ type: 'thinking_level_change', thinkingLevel });
     }
     persist({ type: 'message', message: { role: 'user', content: command.message } });
     reply(command, { disposition: 'started' });
@@ -111,6 +165,7 @@ function handle(command) {
   } else if (command.type === 'abort') {
     if (!cleared) { emit({ type: 'response', id: command.id, command: 'abort', success: false, error: '队列未清理' }); return; }
     const wasBusy = busy;
+    remoteBusy = false;
     busy = false;
     emit({ type: 'tool_execution_end', toolCallId: 'read-1', toolName: 'read', result: { content: [{ type: 'text', text: '已停止' }] }, isError: true });
     emit({ type: 'agent_settled', aborted: true });

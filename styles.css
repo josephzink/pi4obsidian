@@ -11,6 +11,10 @@
 .pi-chat-history-open[aria-current=true] { border-color: var(--interactive-accent); }
 .pi-chat-history-name { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .pi-chat-history-open small { color: var(--text-muted); font-size: var(--font-smallest); }
+.pi-chat-model-controls { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 6px 8px; font-size: var(--font-smallest); }
+.pi-chat-model-controls select { width: 100%; min-width: 0; }
+.pi-chat-model-controls button { grid-column: 2; justify-self: end; }
+.pi-chat-model-status { font-size: var(--font-smallest); color: var(--text-muted); overflow-wrap: anywhere; }
 .pi-chat-permissions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: var(--font-smallest); }
 .pi-chat-permissions > span { color: var(--text-muted); }
 .pi-chat-warning { font-size: var(--font-smallest); color: var(--text-muted); }
