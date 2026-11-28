@@ -87,6 +87,47 @@ describe('显式笔记上下文', () => {
     expect(await readFile(join(vault, paths[0]!), 'utf8')).toBe(`磁盘原文：${paths[0]}`);
   });
 
+  it('编辑器选区自动预览但不隐式发送；切换后可确认预览中的原文', async () => {
+    await chat.connect();
+    active = { path: paths[0]!, selections: [{ lines: '2–3', text: '自动预览原文' }] };
+    chat.refreshSelectionPreview();
+    expect(chat.state.selectionPreview).toEqual(active);
+    expect(chat.state.contexts).toEqual([]);
+    await chat.send('没有确认附加');
+    await vi.waitFor(() => expect(chat.state.phase).toBe('idle'));
+    expect(await receivedPrompts()).toEqual(['没有确认附加']);
+    // Focus moves into chat: confirmation must capture the displayed snapshot, not re-read another editor.
+    active = { path: paths[1]!, selections: [{ lines: '4', text: '其他内容' }] };
+    chat.addPreviewSelection();
+    expect(chat.state.contexts).toEqual([expect.objectContaining({ path: paths[0], text: '自动预览原文' })]);
+    expect(chat.state.selectionPreview).toBeUndefined();
+    await chat.send('这次附加');
+    expect((await receivedPrompts())[1]).toContain('自动预览原文');
+    expect((await receivedPrompts())[1]).not.toContain('其他内容');
+  });
+
+  it('预览跟随选区替换、不积累；忽略相同选区、空白和重复确认', () => {
+    active = { path: paths[0]!, selections: [{ lines: '1', text: '第一段' }] };
+    chat.refreshSelectionPreview();
+    chat.dismissSelectionPreview();
+    chat.refreshSelectionPreview();
+    expect(chat.state.selectionPreview).toBeUndefined();
+    active.selections = [{ lines: '2', text: '第二段' }];
+    chat.refreshSelectionPreview();
+    expect(chat.state.selectionPreview?.selections).toEqual(active.selections);
+    chat.addPreviewSelection();
+    chat.addPreviewSelection();
+    chat.refreshSelectionPreview();
+    expect(chat.state.selectionPreview).toBeUndefined();
+    expect(chat.state.contexts).toHaveLength(1);
+    active.selections = [{ lines: '3', text: '  ' }];
+    chat.refreshSelectionPreview();
+    expect(chat.state.selectionPreview).toBeUndefined();
+    active = undefined;
+    chat.refreshSelectionPreview();
+    expect(chat.state.selectionPreview).toBeUndefined();
+  });
+
   it('报告无当前笔记、空选区和不在当前 Vault 清单中的路径', () => {
     expect(() => chat.addCurrentNote()).toThrow('当前笔记');
     active = { path: paths[0]!, selections: [{ lines: '1', text: '  ' }] };

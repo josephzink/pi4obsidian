@@ -1,4 +1,5 @@
 import { FileSystemAdapter, Plugin, PluginSettingTab, Setting, type App, type WorkspaceLeaf } from 'obsidian';
+import { EditorView } from '@codemirror/view';
 import { join, resolve } from 'node:path';
 import { ChatSession } from './chat-session';
 import { ChatView, VIEW_TYPE } from './chat-view';
@@ -8,6 +9,7 @@ export default class PiPlugin extends Plugin {
   piPath = '';
   private chat?: ChatSession;
   private views = new Set<ChatView>();
+  private selectionTimer?: ReturnType<typeof setTimeout>;
 
   async onload(): Promise<void> {
     const saved: unknown = await this.loadData();
@@ -16,6 +18,23 @@ export default class PiPlugin extends Plugin {
     this.addRibbonIcon('message-square', 'Open Pi chat', () => { void this.openChat(); });
     this.addCommand({ id: 'open-chat', name: 'Open chat', callback: () => { void this.openChat(); } });
     this.addSettingTab(new PiSettingsTab(this.app, this));
+    this.registerEditorExtension(EditorView.updateListener.of((update) => {
+      if (update.view.hasFocus && (update.selectionSet || update.docChanged || update.focusChanged)) this.queueSelectionPreview();
+    }));
+    this.registerEvent(this.app.workspace.on('active-leaf-change', () => this.queueSelectionPreview()));
+    this.registerEvent(this.app.workspace.on('file-open', () => this.queueSelectionPreview()));
+    this.registerEvent(this.app.vault.on('rename', () => this.queueSelectionPreview()));
+    this.registerEvent(this.app.vault.on('delete', () => this.queueSelectionPreview()));
+    this.register(() => clearTimeout(this.selectionTimer));
+  }
+
+  private queueSelectionPreview(): void {
+    if (!this.views.size || this.selectionTimer) return;
+    // Coalesce drag-selection updates; no polling or background Vault reads.
+    this.selectionTimer = setTimeout(() => {
+      this.selectionTimer = undefined;
+      if (this.views.size) this.chat?.refreshSelectionPreview();
+    }, 80);
   }
 
   acquire(view: ChatView): ChatSession {
@@ -27,6 +46,7 @@ export default class PiPlugin extends Plugin {
       bridgePath: resolve(vaultPath, this.manifest.dir ?? join(this.app.vault.configDir, 'plugins', this.manifest.id), 'pi-bridge.mjs'),
       contextSource: obsidianContext(this.app, vaultPath),
     });
+    this.queueSelectionPreview();
     return this.chat;
   }
 

@@ -3,6 +3,7 @@ import { lstat, open, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
 
 export interface SelectedText { lines: string; text: string }
+export interface SelectionPreview { path: string; selections: SelectedText[] }
 export interface ContextSource {
   listNotes(): string[];
   activeNote(includeSelections: boolean): { path: string; selections: SelectedText[] } | undefined;

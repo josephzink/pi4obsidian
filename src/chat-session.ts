@@ -5,7 +5,7 @@ import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { RpcProcess, object, type WireRecord } from './rpc-process';
 import { resolveLaunchEnvironment } from './launch-environment';
-import { contextLabel, type ContextLabel, type ContextSource, type DraftContext } from './note-context';
+import { contextLabel, type ContextLabel, type ContextSource, type DraftContext, type SelectionPreview } from './note-context';
 
 export interface ChatMessage {
   id: string;
@@ -40,6 +40,7 @@ export interface ChatState {
   entries: ChatEntry[];
   dialogs: ChatDialog[];
   contexts: DraftContext[];
+  selectionPreview?: SelectionPreview;
   sessionFile?: string;
   error?: string;
 }
@@ -55,6 +56,7 @@ export interface ChatOptions {
 export class ChatSession {
   private current: ChatState = { phase: 'disconnected', permissionMode: 'pi-default', entries: [], dialogs: [], contexts: [] };
   private preparation?: AbortController;
+  private selectionKey = '';
   private dialogTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private listeners = new Set<(state: ChatState) => void>();
   private rpc?: RpcProcess;
@@ -90,7 +92,7 @@ export class ChatSession {
     if (!['disconnected', 'error'].includes(this.current.phase)) throw new Error('请先关闭已有 Pi 连接。');
     const epoch = ++this.epoch;
     const launchAbort = this.launchAbort = new AbortController();
-    this.current = { phase: 'connecting', permissionMode: 'pi-default', entries: [], dialogs: [], contexts: this.current.contexts };
+    this.current = { phase: 'connecting', permissionMode: 'pi-default', entries: [], dialogs: [], contexts: this.current.contexts, selectionPreview: this.current.selectionPreview };
     this.assistant = undefined;
     this.blocks.clear();
     this.emit();
@@ -174,8 +176,40 @@ export class ChatSession {
     if (!note) throw new Error('没有当前笔记。请先打开一篇 Markdown 笔记。');
     const selections = note.selections.filter(({ text }) => text.trim());
     if (!selections.length) throw new Error('没有可添加的选区。请在笔记编辑器中选中文字。');
+    this.attachSelections({ path: note.path, selections });
+  }
+
+  /** Display editor selections locally. Only explicit confirmation adds sendable context. */
+  refreshSelectionPreview(): void {
+    const source = this.options.contextSource;
+    const note = source?.activeNote(true);
+    const selections = note?.selections.filter(({ text }) => text.trim()) ?? [];
+    const preview = note && selections.length && source?.listNotes().includes(note.path) ? { path: note.path, selections } : undefined;
+    const key = preview ? JSON.stringify(preview) : '';
+    if (key === this.selectionKey) return;
+    this.selectionKey = key;
+    this.current.selectionPreview = preview ? structuredClone(preview) : undefined;
+    this.emit();
+  }
+
+  dismissSelectionPreview(): void {
+    this.current.selectionPreview = undefined;
+    this.emit();
+  }
+
+  addPreviewSelection(): void {
+    this.checkContextEditable();
+    if (this.current.selectionPreview) this.attachSelections(this.current.selectionPreview);
+  }
+
+  private attachSelections(note: SelectionPreview): void {
     this.requireNote(note.path);
-    for (const { lines, text } of selections) this.current.contexts.push({ id: randomUUID(), kind: 'selection', path: note.path, lines, text });
+    for (const { lines, text } of note.selections) {
+      if (!this.current.contexts.some((item) => item.kind === 'selection' && item.path === note.path && item.lines === lines && item.text === text)) {
+        this.current.contexts.push({ id: randomUUID(), kind: 'selection', path: note.path, lines, text });
+      }
+    }
+    this.current.selectionPreview = undefined;
     this.emit();
   }
 
@@ -197,6 +231,8 @@ export class ChatSession {
   clearContexts(): void {
     this.checkContextEditable();
     this.current.contexts = [];
+    this.current.selectionPreview = undefined;
+    this.selectionKey = '';
     this.emit();
   }
 
