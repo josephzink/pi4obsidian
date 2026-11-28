@@ -20,22 +20,15 @@
 .pi-chat-input-area { position: relative; }
 .pi-chat-composer textarea { resize: vertical; min-height: 70px; border: 0; box-shadow: none; background: transparent; }
 .pi-chat-actions { justify-content: flex-end; }
-.pi-chat-context-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .pi-chat-context { max-height: 150px; overflow-y: auto; }
-.pi-chat-context:empty, .pi-chat-selection-preview:empty { display: none; }
-.pi-chat-context-help, .pi-chat-sent-context { color: var(--text-muted); font-size: var(--font-smallest); overflow-wrap: anywhere; }
-.pi-chat-context-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.pi-chat-context:empty { display: none; }
+.pi-chat-sent-context { color: var(--text-muted); font-size: var(--font-smallest); overflow-wrap: anywhere; }
+.pi-chat-context-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .pi-chat-context-chip { display: flex; align-items: flex-start; gap: 6px; max-width: 100%; padding: 6px 8px; font-size: var(--font-small); background: var(--background-secondary); border: 1px solid var(--background-modifier-border); border-radius: 8px; overflow-wrap: anywhere; }
-.pi-chat-chip-source { min-width: 0; }
-.pi-chat-chip-source strong, .pi-chat-chip-source small { display: block; }
-.pi-chat-chip-source small { color: var(--text-muted); font-size: var(--font-smallest); }
-.pi-chat-context-chip pre { white-space: pre-wrap; margin: 4px 0; }
-.pi-chat-context-chip button, .pi-chat-selection-header button { flex-shrink: 0; padding: 0 4px; height: auto; box-shadow: none; border: 0; background: transparent; color: var(--text-muted); }
+.pi-chat-chip-source { min-width: 0; color: var(--text-muted); font-size: var(--font-smallest); }
+.pi-chat-context-chip pre { max-height: 100px; overflow-y: auto; white-space: pre-wrap; margin: 4px 0; font-size: var(--font-smallest); }
+.pi-chat-context-chip button { flex-shrink: 0; padding: 0 4px; height: auto; box-shadow: none; border: 0; background: transparent; color: var(--text-muted); }
 .pi-chat-context-chip summary, .pi-chat-sent-context summary { cursor: pointer; }
-.pi-chat-selection-preview { padding: 8px; border-left: 2px solid var(--interactive-accent); border-radius: 6px; background: var(--background-secondary); }
-.pi-chat-selection-header { display: flex; justify-content: space-between; gap: 8px; font-size: var(--font-small); }
-.pi-chat-selection-excerpt { max-height: 100px; overflow-y: auto; margin: 6px 0; }
-.pi-chat-selection-excerpt pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0; font-size: var(--font-smallest); }
 .pi-note-picker { position: absolute; bottom: calc(100% + 6px); left: 0; width: 100%; z-index: 20; padding: 6px; background: var(--background-primary); border: 1px solid var(--background-modifier-border); border-radius: 10px; box-shadow: var(--shadow-s); }
 .pi-note-picker[hidden] { display: none; }
 .pi-note-picker-hint { padding: 4px 6px; color: var(--text-muted); font-size: var(--font-smallest); }

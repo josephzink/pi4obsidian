@@ -1,15 +1,20 @@
-import { MarkdownView, type App } from 'obsidian';
-import { readVaultNote, type ContextSource } from './note-context';
+import { MarkdownView, TFolder, type App } from 'obsidian';
+import { checkVaultDirectory, readVaultNote, type ContextSource } from './note-context';
 
 export function obsidianContext(app: App, vaultPath: string): ContextSource {
   const { workspace, vault } = app;
   const currentView = () => workspace.getActiveViewOfType(MarkdownView) ?? workspace.getMostRecentLeaf()?.view;
   return {
     listNotes: () => vault.getMarkdownFiles().map((note) => note.path),
-    activeNote: (includeSelections) => {
+    listDirectories: () => vault.getAllLoadedFiles().filter((entry): entry is TFolder => entry instanceof TFolder && !entry.isRoot()).map((folder) => folder.path),
+    checkDirectory: (path) => {
+      if (!(vault.getAbstractFileByPath(path) instanceof TFolder)) return Promise.reject(new Error('目录已不存在。'));
+      return checkVaultDirectory(vaultPath, path);
+    },
+    activeNote: () => {
       const view = currentView();
       if (!(view instanceof MarkdownView) || !view.file) return undefined;
-      const selections = !includeSelections || view.getMode() !== 'source' ? [] : view.editor.listSelections().flatMap(({ anchor, head }) => {
+      const selections = view.getMode() !== 'source' ? [] : view.editor.listSelections().flatMap(({ anchor, head }) => {
         const forwards = anchor.line < head.line || (anchor.line === head.line && anchor.ch <= head.ch);
         const [from, to] = forwards ? [anchor, head] : [head, anchor];
         const first = from.line + 1;

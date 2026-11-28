@@ -29,7 +29,7 @@ export class NoteMention {
     this.list = doc.createElement('div');
     this.list.id = `pi-note-options-${++nextId}`;
     this.list.setAttribute('role', 'listbox');
-    this.list.setAttribute('aria-label', 'Vault 笔记');
+    this.list.setAttribute('aria-label', 'Vault 笔记与目录');
     this.popup.append(this.hint, this.list);
     host.append(this.popup);
     input.setAttribute('aria-controls', this.list.id);
@@ -49,18 +49,6 @@ export class NoteMention {
       const target = event.target as Node | null;
       if (target !== input && !this.popup.contains(target)) this.close(true);
     });
-  }
-
-  open(): void {
-    if (this.disabled || this.composing) return;
-    this.dismissed = undefined;
-    if (!this.mention()) {
-      const start = this.input.selectionStart;
-      const prefix = start > 0 && !/\s/u.test(this.input.value[start - 1]!) ? ' ' : '';
-      this.input.setRangeText(`${prefix}@`, start, this.input.selectionEnd, 'end');
-    }
-    this.input.focus();
-    this.refresh();
   }
 
   reset(): void {
@@ -106,7 +94,7 @@ export class NoteMention {
     this.results = this.actions.search(trigger.query).slice(0, 50);
     this.selected = 0;
     this.list.replaceChildren();
-    this.hint.textContent = this.results.length ? '选择笔记 · ↑↓ 切换 · Enter 添加 · Esc 取消（最多显示 50 项）' : '没有匹配的 Markdown 笔记';
+    this.hint.textContent = this.results.length ? '选择笔记或目录 · ↑↓ 切换 · Enter 添加 · Esc 取消（最多显示 50 项）' : '没有匹配的笔记或目录';
     for (const [index, path] of this.results.entries()) {
       const option = this.input.ownerDocument.createElement('button');
       option.type = 'button';

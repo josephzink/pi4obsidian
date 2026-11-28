@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ChatSession, type ChatOptions } from '../src/chat-session';
-import { readVaultNote, type ContextSource } from '../src/note-context';
+import { checkVaultDirectory, readVaultNote, type ContextSource } from '../src/note-context';
 
 let vault: string;
 let chat: ChatSession;
@@ -29,12 +29,14 @@ afterEach(async () => {
 
 describe('显式笔记上下文', () => {
   let paths: string[];
+  let directories: string[];
   let active: ReturnType<ContextSource['activeNote']>;
   let buffers: Map<string, string>;
   let source: ContextSource;
 
   beforeEach(async () => {
     paths = ['甲/同名.md', '乙/同名.md', '不发送.md'];
+    directories = ['甲', '乙', '空目录'];
     for (const path of paths) {
       const fullPath = join(vault, path);
       await mkdir(join(fullPath, '..'), { recursive: true });
@@ -44,6 +46,8 @@ describe('显式笔记上下文', () => {
     buffers = new Map();
     source = {
       listNotes: () => paths,
+      listDirectories: () => directories,
+      checkDirectory: (path) => checkVaultDirectory(vault, path),
       activeNote: () => active,
       readNote: (path, kind) => readVaultNote(vault, path, kind, buffers.get(path)),
     };
@@ -57,11 +61,11 @@ describe('显式笔记上下文', () => {
 
   it('用完整路径区分搜索结果；提交最新正文、明确选中的原文，不携带移除或未添加的笔记', async () => {
     await chat.connect();
-    expect(chat.searchNotes('同名')).toEqual(['乙/同名.md', '甲/同名.md']);
-    expect(chat.searchNotes('乙 同名')).toEqual(['乙/同名.md']);
+    expect(chat.searchContextPaths('同名')).toEqual(['乙/同名.md', '甲/同名.md']);
+    expect(chat.searchContextPaths('乙 同名')).toEqual(['乙/同名.md']);
     active = { path: paths[0]!, selections: [{ lines: '2–3', text: '原选区 🌱\n```' }] };
-    chat.addCurrentNote();
-    chat.addSelection();
+    chat.addNote(paths[0]!);
+    chat.syncEditorSelection();
     chat.addNote(paths[1]!);
     chat.addNote(paths[2]!);
     chat.removeContext(chat.state.contexts.find((item) => item.path === paths[2])!.id);
@@ -87,53 +91,125 @@ describe('显式笔记上下文', () => {
     expect(await readFile(join(vault, paths[0]!), 'utf8')).toBe(`磁盘原文：${paths[0]}`);
   });
 
-  it('编辑器选区自动预览但不隐式发送；切换后可确认预览中的原文', async () => {
+  it('选区自动附加，无需确认；失焦或收起选区不会丢失原文，发送后不重复附加', async () => {
     await chat.connect();
-    active = { path: paths[0]!, selections: [{ lines: '2–3', text: '自动预览原文' }] };
-    chat.refreshSelectionPreview();
-    expect(chat.state.selectionPreview).toEqual(active);
-    expect(chat.state.contexts).toEqual([]);
-    await chat.send('没有确认附加');
+    active = { path: paths[0]!, selections: [{ lines: '2–3', text: '自动附加原文' }] };
+    chat.syncEditorSelection();
+    expect(chat.state.contexts).toEqual([expect.objectContaining({ kind: 'selection', path: paths[0], text: '自动附加原文' })]);
+    active = undefined;
+    chat.syncEditorSelection();
+    expect(chat.state.contexts).toHaveLength(1);
+    await chat.send('处理选区');
+    expect((await receivedPrompts())[0]).toContain('自动附加原文');
     await vi.waitFor(() => expect(chat.state.phase).toBe('idle'));
-    expect(await receivedPrompts()).toEqual(['没有确认附加']);
-    // Focus moves into chat: confirmation must capture the displayed snapshot, not re-read another editor.
-    active = { path: paths[1]!, selections: [{ lines: '4', text: '其他内容' }] };
-    chat.addPreviewSelection();
-    expect(chat.state.contexts).toEqual([expect.objectContaining({ path: paths[0], text: '自动预览原文' })]);
-    expect(chat.state.selectionPreview).toBeUndefined();
-    await chat.send('这次附加');
-    expect((await receivedPrompts())[1]).toContain('自动预览原文');
-    expect((await receivedPrompts())[1]).not.toContain('其他内容');
+    active = { path: paths[0]!, selections: [{ lines: '4', text: '第二组选区' }] };
+    // send also flushes the latest editor selection, even before a debounced UI update.
+    await chat.send('直接发送第二组');
+    await vi.waitFor(() => expect(chat.state.phase).toBe('idle'));
+    expect((await receivedPrompts())[1]).toContain('第二组选区');
+    chat.syncEditorSelection();
+    expect(chat.state.contexts).toEqual([]);
+    await chat.send('不重复选区');
+    expect((await receivedPrompts())[2]).toBe('不重复选区');
+    await vi.waitFor(() => expect(chat.state.phase).toBe('idle'));
+    active.selections = [{ lines: '7', text: '已移除的选区' }];
+    chat.syncEditorSelection();
+    chat.removeContext(chat.state.contexts[0]!.id);
+    await chat.send('不带移除材料');
+    expect((await receivedPrompts())[3]).toBe('不带移除材料');
   });
 
-  it('预览跟随选区替换、不积累；忽略相同选区、空白和重复确认', () => {
+  it('新选区替换旧选区，不积累拖选快照；手动移除后不会被相同选区立即加回', () => {
+    chat.addNote(paths[1]!);
     active = { path: paths[0]!, selections: [{ lines: '1', text: '第一段' }] };
-    chat.refreshSelectionPreview();
-    chat.dismissSelectionPreview();
-    chat.refreshSelectionPreview();
-    expect(chat.state.selectionPreview).toBeUndefined();
-    active.selections = [{ lines: '2', text: '第二段' }];
-    chat.refreshSelectionPreview();
-    expect(chat.state.selectionPreview?.selections).toEqual(active.selections);
-    chat.addPreviewSelection();
-    chat.addPreviewSelection();
-    chat.refreshSelectionPreview();
-    expect(chat.state.selectionPreview).toBeUndefined();
+    chat.syncEditorSelection();
+    active.selections = [{ lines: '2', text: '第二段' }, { lines: '5', text: '第五段' }];
+    chat.syncEditorSelection();
+    expect(chat.state.contexts.map((item) => item.kind === 'selection' ? item.text : item.path)).toEqual([paths[1], '第二段', '第五段']);
+    const selections = chat.state.contexts.filter((item) => item.kind === 'selection');
+    for (const { id } of selections) chat.removeContext(id);
+    chat.syncEditorSelection();
     expect(chat.state.contexts).toHaveLength(1);
     active.selections = [{ lines: '3', text: '  ' }];
-    chat.refreshSelectionPreview();
-    expect(chat.state.selectionPreview).toBeUndefined();
-    active = undefined;
-    chat.refreshSelectionPreview();
-    expect(chat.state.selectionPreview).toBeUndefined();
+    chat.syncEditorSelection();
+    expect(chat.state.contexts).toHaveLength(1);
+    active.selections = [{ lines: '2', text: '第二段' }];
+    chat.syncEditorSelection();
+    expect(chat.state.contexts).toHaveLength(2);
   });
 
-  it('报告无当前笔记、空选区和不在当前 Vault 清单中的路径', () => {
-    expect(() => chat.addCurrentNote()).toThrow('当前笔记');
+  it('发送使用提交时的选区快照；运行时新选择属于下一条草稿，不会被旧提示的确认清掉', async () => {
+    await chat.connect();
+    active = { path: paths[0]!, selections: [{ lines: '1', text: '提交时原文' }] };
+    chat.syncEditorSelection();
+    const unsubscribe = chat.subscribe((state) => {
+      if (state.phase !== 'running' || state.contexts.some((item) => item.kind === 'selection' && item.text === '下一轮原文')) return;
+      active = { path: paths[1]!, selections: [{ lines: '2', text: '下一轮原文' }] };
+      chat.syncEditorSelection();
+    });
+    try { await chat.send('第一条任务'); }
+    finally { unsubscribe(); }
+    const [prompt] = await receivedPrompts();
+    expect(prompt).toContain('提交时原文');
+    expect(prompt).not.toContain('下一轮原文');
+    expect(chat.state.contexts).toEqual([expect.objectContaining({ path: paths[1], text: '下一轮原文' })]);
+  });
+
+  it('空选区、无当前笔记不附加，越界文件和目录不能选择', () => {
+    chat.syncEditorSelection();
     active = { path: paths[0]!, selections: [{ lines: '1', text: '  ' }] };
-    expect(() => chat.addSelection()).toThrow('选区');
+    chat.syncEditorSelection();
     expect(() => chat.addNote('../other.md')).toThrow('当前 Vault');
+    expect(() => chat.addContextPath('../other/')).toThrow('当前 Vault');
     expect(chat.state.contexts).toEqual([]);
+  });
+
+  it('搜索并加入目录，仅提交目录引用，不隐式展开子笔记；支持空目录和移除', async () => {
+    await mkdir(join(vault, '空目录'));
+    await chat.connect();
+    expect(chat.searchContextPaths('甲')).toEqual(['甲/', paths[0]]);
+    chat.addContextPath('甲/');
+    chat.addContextPath('甲/');
+    chat.addContextPath('乙/');
+    chat.removeContext(chat.state.contexts.find((item) => item.path === '乙')!.id);
+    chat.addContextPath('空目录/');
+    expect(chat.state.contexts).toHaveLength(2);
+    await chat.send('阅读这些目录并整理');
+    const [prompt] = await receivedPrompts();
+    expect(JSON.parse(prompt!.slice(prompt!.indexOf('\n[')))).toEqual([
+      { kind: 'directory', path: '甲' }, { kind: 'directory', path: '空目录' },
+    ]);
+    expect(prompt).toContain('按需');
+    expect(prompt).not.toContain('磁盘原文');
+    expect(chat.state.contexts).toEqual([]);
+  });
+
+  it('目录引用拒绝父级符号链接与越界路径，不接触其他 Vault', async () => {
+    const other = await mkdtemp(join(tmpdir(), 'pi4obsidian-folder-'));
+    try {
+      await mkdir(join(other, '子目录'));
+      await symlink(other, join(vault, '链接'));
+      directories.push('链接/子目录', '../outside');
+      await chat.connect();
+      chat.addContextPath('链接/子目录/');
+      await expect(chat.send('不得越界')).rejects.toThrow('链接/子目录/');
+      chat.clearContexts();
+      chat.addContextPath('../outside/');
+      await expect(chat.send('不得越界')).rejects.toThrow('../outside/');
+      await expect(access(chat.state.sessionFile!)).rejects.toThrow();
+    } finally { await rm(other, { recursive: true, force: true }); }
+  });
+
+  it.each(['missing', 'linked', 'file'])('选中目录不可用（%s）时整条任务不发送', async (mode) => {
+    await chat.connect();
+    chat.addNote(paths[1]!);
+    chat.addContextPath('甲/');
+    await rm(join(vault, '甲'), { recursive: true });
+    if (mode === 'linked') await symlink(join(vault, '乙'), join(vault, '甲'));
+    if (mode === 'file') await writeFile(join(vault, '甲'), '不是目录');
+    await expect(chat.send('不发送残缺上下文')).rejects.toThrow('甲/');
+    await expect(access(chat.state.sessionFile!)).rejects.toThrow();
+    expect(chat.state.contexts).toHaveLength(2);
   });
 
   it.each(['missing', 'linked', 'directory'])('材料不可读（%s）时不发送残缺任务，保留上下文供移除', async (mode) => {
@@ -160,7 +236,7 @@ describe('显式笔记上下文', () => {
       const path = '链接/外部.md';
       paths.push(path);
       active = { path, selections: [{ lines: '1', text: '不能发送' }] };
-      chat.addSelection();
+      chat.syncEditorSelection();
       await chat.connect();
       await expect(chat.send('不能提交')).rejects.toThrow(path);
       await expect(access(chat.state.sessionFile!)).rejects.toThrow();
@@ -181,9 +257,13 @@ describe('显式笔记上下文', () => {
     await chat.connect();
     chat.addNote(paths[0]!);
     const sending = chat.send('尚未提交');
+    void sending.catch(() => {});
     expect(chat.state.phase).toBe('preparing');
     await expect(chat.send('重复提交')).rejects.toThrow('空闲');
     expect(() => chat.removeContext(chat.state.contexts[0]!.id)).toThrow('先停止');
+    active = { path: paths[1]!, selections: [{ lines: '1', text: '准备期间新选区' }] };
+    chat.syncEditorSelection();
+    expect(chat.state.contexts).toHaveLength(1);
     await chat.stop();
     await expect(sending).rejects.toThrow('未发送');
     finish('迟来的读取');

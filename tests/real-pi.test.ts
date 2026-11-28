@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { ChatSession } from '../src/chat-session';
-import { readVaultNote } from '../src/note-context';
+import { checkVaultDirectory, readVaultNote } from '../src/note-context';
 
 let root: string;
 let vault: string;
@@ -52,7 +52,8 @@ beforeEach(async () => {
   chat = new ChatSession({ vaultPath: vault, executablePath: process.env.PI4OBSIDIAN_TEST_PI || launcher, bridgePath, timeoutMs: 8_000,
     env: { PATH: process.env.PATH, HOME: root, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1' },
     contextSource: {
-      listNotes: () => ['夹具.md'], activeNote: () => undefined,
+      listNotes: () => ['夹具.md'], listDirectories: () => ['材料'], activeNote: () => undefined,
+      checkDirectory: (path) => checkVaultDirectory(vault, path),
       readNote: (path, kind) => readVaultNote(vault, path, kind),
     },
   });
@@ -137,8 +138,10 @@ it('真实 Pi 在加载 Vault 扩展前询问信任，拒绝后仍可连接且�
 it('真实 Pi 通过本地 SSE 夹具完成首轮对话，并将附加上下文保存到原生 JSONL', async () => {
   await writeFile(join(agentDir, 'trust.json'), JSON.stringify({ [vault]: false }));
   await writeFile(join(vault, '夹具.md'), '整理素材 🌱\n第二行');
+  await mkdir(join(vault, '材料'));
   await chat.connect();
   chat.addNote('夹具.md');
+  chat.addContextPath('材料/');
   await chat.send('请整理这段测试笔记');
   await vi.waitFor(() => expect(chat.state.phase).toBe('idle'), { timeout: 8_000 });
   expect(chat.state.error).toBeUndefined();
@@ -150,7 +153,9 @@ it('真实 Pi 通过本地 SSE 夹具完成首轮对话，并将附加上下文�
     expect.objectContaining({ type: 'message', message: expect.objectContaining({ role: 'assistant' }) }),
   ]));
   const prompt: string = lines.find((line) => line.message?.role === 'user').message.content[0].text;
-  expect(JSON.parse(prompt.slice(prompt.indexOf('\n[')))).toEqual([{ kind: 'note', path: '夹具.md', text: '整理素材 🌱\n第二行' }]);
+  expect(JSON.parse(prompt.slice(prompt.indexOf('\n[')))).toEqual([
+    { kind: 'note', path: '夹具.md', text: '整理素材 🌱\n第二行' }, { kind: 'directory', path: '材料' },
+  ]);
   await expect(access(join(agentDir, 'sessions'))).rejects.toThrow();
 });
 

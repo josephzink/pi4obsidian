@@ -19,21 +19,21 @@ export default class PiPlugin extends Plugin {
     this.addCommand({ id: 'open-chat', name: 'Open chat', callback: () => { void this.openChat(); } });
     this.addSettingTab(new PiSettingsTab(this.app, this));
     this.registerEditorExtension(EditorView.updateListener.of((update) => {
-      if (update.view.hasFocus && (update.selectionSet || update.docChanged || update.focusChanged)) this.queueSelectionPreview();
+      if (update.view.hasFocus && (update.selectionSet || update.docChanged || update.focusChanged)) this.queueEditorSelection();
     }));
-    this.registerEvent(this.app.workspace.on('active-leaf-change', () => this.queueSelectionPreview()));
-    this.registerEvent(this.app.workspace.on('file-open', () => this.queueSelectionPreview()));
-    this.registerEvent(this.app.vault.on('rename', () => this.queueSelectionPreview()));
-    this.registerEvent(this.app.vault.on('delete', () => this.queueSelectionPreview()));
+    this.registerEvent(this.app.workspace.on('active-leaf-change', () => this.queueEditorSelection()));
+    this.registerEvent(this.app.workspace.on('file-open', () => this.queueEditorSelection()));
+    this.registerEvent(this.app.vault.on('rename', () => this.queueEditorSelection()));
+    this.registerEvent(this.app.vault.on('delete', () => this.queueEditorSelection()));
     this.register(() => clearTimeout(this.selectionTimer));
   }
 
-  private queueSelectionPreview(): void {
+  private queueEditorSelection(): void {
     if (!this.views.size || this.selectionTimer) return;
     // Coalesce drag-selection updates; no polling or background Vault reads.
     this.selectionTimer = setTimeout(() => {
       this.selectionTimer = undefined;
-      if (this.views.size) this.chat?.refreshSelectionPreview();
+      if (this.views.size) this.chat?.syncEditorSelection();
     }, 80);
   }
 
@@ -46,7 +46,7 @@ export default class PiPlugin extends Plugin {
       bridgePath: resolve(vaultPath, this.manifest.dir ?? join(this.app.vault.configDir, 'plugins', this.manifest.id), 'pi-bridge.mjs'),
       contextSource: obsidianContext(this.app, vaultPath),
     });
-    this.queueSelectionPreview();
+    this.queueEditorSelection();
     return this.chat;
   }
 

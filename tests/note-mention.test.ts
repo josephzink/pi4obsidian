@@ -7,7 +7,7 @@ let host: HTMLDivElement;
 let mention: NoteMention;
 let choose = vi.fn<(path: string) => void>();
 let error = vi.fn<(error: unknown) => void>();
-const paths = ['甲/同名.md', '乙/同名.md', '项目/计划.md'];
+const paths = ['甲/同名.md', '乙/同名.md', '项目/计划.md', '项目/'];
 
 beforeEach(() => {
   host = document.createElement('div');
@@ -56,7 +56,7 @@ it('实时过滤与无匹配提示；鼠标选择返回输入框，保留普通�
   type('任务 @不存在');
   expect(options()).toHaveLength(0);
   expect(host.textContent).toContain('没有匹配');
-  type('任务 @项目');
+  type('任务 @项目/计划');
   expect(options()).toHaveLength(1);
   options()[0]!.click();
   expect(choose).toHaveBeenCalledWith('项目/计划.md');
@@ -121,17 +121,21 @@ it('开始新草稿时清除上次取消状态，不阻止新任务的 @', () =>
   input.value = ''; // The composer clears programmatically on submit.
   type('@项目');
   expect(input.getAttribute('aria-expanded')).toBe('true');
-  expect(options()[0]?.textContent).toBe('项目/计划.md');
+  expect(options().map((option) => option.textContent)).toEqual(['项目/计划.md', '项目/']);
 });
 
-it('点击 @ 按钮可手动打开，外部点击和失去焦点关闭', () => {
-  type('整理');
-  mention.open();
-  expect(input.value).toBe('整理 @');
-  expect(input.getAttribute('aria-expanded')).toBe('true');
+it('目录和文件在同一弹层选择；外部点击和失去焦点关闭', () => {
+  type('整理 @项目/');
+  expect(options().map((option) => option.textContent)).toEqual(['项目/计划.md', '项目/']);
+  key('ArrowDown');
+  key('Enter');
+  expect(choose).toHaveBeenCalledWith('项目/');
+  expect(input.value).toBe('整理 ');
+  type('整理 @');
   document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
   expect(input.getAttribute('aria-expanded')).toBe('false');
-  mention.open();
+  mention.reset();
+  type('整理 @');
   const other = document.createElement('button');
   document.body.append(other);
   other.focus();
