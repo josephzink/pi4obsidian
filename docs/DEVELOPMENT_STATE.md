@@ -4,14 +4,22 @@
 
 ## 交接速读
 
-- 当前分支 `main`。#2–#5 已由用户报告通过并关闭。#6 基础为 `149630f`，card/设置多选为 `552ff7e`，宽度/节点读数修正为 `bcdfa66`。用户本轮反馈连接采用范围外 Pi 全局默认、设置缺少默认模型；**不是已报告 #6 整体验收通过**。
+- 当前分支 `main`，最新功能提交 **`8a24e04`**（模型范围/默认修正）。#2–#5 已由用户报告通过并关闭。#6 基础为 `149630f`，card/设置多选为 `552ff7e`，宽度/节点读数修正为 `bcdfa66`。用户最新反馈已处理，**尚未报告 #6 整体验收通过**。
 - **本轮修正已实现**：原展示偏好升级为模型范围（ADR-0004），新增范围内默认模型选择。连接/新建在可发送前应用并确认；未指定默认时保留范围内 Pi 当前模型，否则选 Pi 列表顺序中的范围内首项。明确默认不可用、无范围内模型或初始化失败则断开，不回退全局/范围外。
 - 搜索不丢范围/默认；`visibleModels` 沿用旧键，null 允许全部、[] 明确无模型，新增 `defaultModel` 元组键；取消勾选默认时原子清除。默认用于下次连接/新建，范围调整不打断任务；当前/恢复模型范围外则如实显示但禁发，显式切换后继续，恢复不套默认/不改历史。设置页仍复用聊天快照，不隐式启动 Pi、不改全局配置。
 - #6 新 UI/设置页待用户 Obsidian GUI 实机验收，GitHub 保持 OPEN，不冒充整个 MVP 已完成。步骤见 `docs/validation/issue-6.md`。
 - 本轮验证：`npm run check` 通过（**220 项测试 / 16 个文件**、类型检查、构建）；本机 Pi 启动程序额外 **26 项隔离测试**通过；`npm audit` 为 0；`git diff --check` 通过，无跳过。真实 Pi 新增验证默认覆盖全局、下一条 HTTP 使用指定模型、范围外恢复禁发/历史不改、全局 settings/models 字节不变。沿用 Chrome **158.0.8127.88** 深/浅色滑块夹具回归通过，仍不是 Obsidian GUI 验收。
-- `dist/` 四个文件已重新构建；**未推送源码、未自动覆盖用户安装**。本轮提交见 git log（主题 `fix: honor plugin model range and default on connect (#6)`）。
+- `dist/` 四个文件已按 `8a24e04` 重新构建；**未推送源码、未自动覆盖用户安装**。本次仅整理交接，不修改功能或将先前自动化结果冒充新实机验收。
 - 用户原有 **`.gitignore`** 修改原样保留，不提交或重置；其忽略 `docs/adr/`，因此新增 ADR-0004 仅保留本地，不强制加入 Git，决策要点同步 README/GitHub #1/#6。`.agents/`、`.claude/`、`skills-lock.json` 不纳入提交/删除。
 - 下一步先处理 #6 实机反馈；通过后继续 **#7 完整交付与 macOS 闭环验收**，需记录真实版本与人工结果，不能以自动化通过替代。
+
+## 新会话恢复入口
+
+1. 先读 `AGENTS.md`、本文件、`GLOSSARY.md`、相关 `docs/adr/`，再核对 `git status --short --branch`、`git log -5 --oneline` 与 GitHub #1/#6/#7 的正文和最新评论。
+2. 交接核对时功能基线为 `8a24e04`，工作区仅用户原有 `.gitignore` 修改；随后只补交本文档。ADR-0004 在本地且被用户规则忽略，不要强制跟踪或清理。其他 checkout 可从 README/#6 恢复同一决定。
+3. #6 最新实现与验证记录：[issuecomment-7238261397](https://github.com/josephzink/pi4obsidian/issues/6#issuecomment-7238261397)。#1 已同步新约定，#6/#7 均未关闭；下一步等用户新反馈/实际 Obsidian 复测，不重做已完成实现、不把当前请求视为验收通过。
+4. 优先复测默认模型选择、重连/新建、空范围/失效默认不回退、范围外历史禁发；步骤见 `docs/validation/issue-6.md`。获得 #6 明确验收后再推进 #7 的干净安装、实际版本记录与完整 macOS 闭环。
+5. 推送与覆盖安装仍需授权；安装必须一起更新 `dist/main.js`、`dist/manifest.json`、`dist/styles.css`、`dist/pi-bridge.mjs`，保留 `data.json`。禁止用真实凭据、付费模型或生产 Vault 自动代验。
 
 ## 当前状态与 GitHub
 
@@ -67,7 +75,7 @@ GitHub OPEN 不表示应重写已完成的本地切片；#2–#5 关闭记录已
 - `src/chat-session.ts`：用户操作入口（连接、草稿、发送、停止、历史、新建/恢复、`setPermissionMode`、`refreshModels`/`setModel`/`setThinkingLevel`、响应交互和关闭）；主要测试接缝。准备材料或调整会话/权限/模型期间不可提交任务。模型查询有 epoch 取消与两次模型身份检查，错误后也不乐观展示请求值。
 - `src/model-settings.ts`：只解析 Pi 响应并保留必要模型展示字段，使用 provider/ID 元组区分模型，思考选项只从 Pi 返回列表提取。不能将完整 Model（可能有私有 headers）塞进 ChatState，也不能从 reasoning 或模型名称推测等级。
 - `src/model-picker.ts`：自适应触发按钮、所属窗口 card、provider 分组与底部独立节点/右侧读数。range 的指针默认动作被替换为坐标吸附，input/change 仍服务键盘/AT；手势 pointerup 才提交，cancel/关闭/重建清理 document 监听器。模型身份也参与 footer 缓存键，不能把旧模型手势提交到新模型。右侧读数以重叠隐藏档位测实际字宽，不以字符长度猜测。
-- `src/model-policy.ts`：统一范围检查/初始化选择。`PiPlugin.acquire` 注入实时偏好 getter；`ChatSession.state.models.scopeError` 动态派生，ChatView 订阅偏好重绘禁发/提示。连接在对外 idle 之前用 RPC 设置并重查，失败关闭；恢复跳过初始化，发送前/准备材料后都检查范围。
+- `src/model-policy.ts`：统一范围检查/初始化选择。`PiPlugin.acquire` 注入实时偏好 getter；`ChatSession.state.models.scopeError` 动态派生，ChatView 订阅偏好重绘禁发/提示。连接在对外 idle 前由 `initializeModel` 设置并重查（不能在 connecting 时调用仅限 idle 的 `configureModels`）；失败关闭，恢复跳过初始化。effort 能力不支持但模型已确认时仍读取最新忙碌状态，不能错发 idle。发送前/准备材料后都检查范围；后者拒绝时必须 emit，让界面解除 preparing，保留草稿材料。
 - `src/model-preferences-panel.ts`：分组多选/搜索、范围内默认下拉、暂不可用默认提示，共享快照和清理；不能启动隐藏 Pi 或读凭据。`src/plugin-preferences.ts`：范围/默认键规范化、取消勾选默认原子清除、串行合并保存；必须保留暂不可用项、Pi 路径与未知字段，null 与 [] 区分。
 - `src/permission-policy.ts`：模式、标签、策略协议版本、默认 2 分钟审批时限，以及可信内置读工具来源识别。仅名字不够，MCP 和同名覆盖不能免审批。
 - `src/pi-bridge.ts`：由 Pi 加载的扩展。信任发生在 RPC UI 之前，复用继承 fd 3 交换信任、ready、策略确认和工具审批；不读 Pi 正常 stdin，不用斜杠命令设置权限。`tool_call` 对每次实际调用检查来源，嵌套调用的 parentToolCallId 和独立审批标识不可混淆。断桥/重载进入 unavailable，不能重新创建一个默认通道兜底。
@@ -83,7 +91,7 @@ GitHub OPEN 不表示应重写已完成的本地切片；#2–#5 关闭记录已
 
 ## 提交与验证
 
-既有关键提交：`2bf4e14` 领域约定；`2d33a2f` 首轮对话；`73564c1` macOS PATH 修复；`1767f06`/`f53b589`/`b05f3d0` 上下文；`5736165`/`b44fdfe`/`12dd21e` 标签卡片与字号；`6131962` 会话管理；`2eeb86e` 恢复附件展示；`57484d6` 交接；`fc546a8` 三档权限（用户已验收）；`149630f` 模型/思考等级基础实现；`552ff7e` card/设置多选；`bcdfa66` 宽度/节点/右侧读数。本轮模型范围/默认修正见最新 git log。
+既有关键提交：`2bf4e14` 领域约定；`2d33a2f` 首轮对话；`73564c1` macOS PATH 修复；`1767f06`/`f53b589`/`b05f3d0` 上下文；`5736165`/`b44fdfe`/`12dd21e` 标签卡片与字号；`6131962` 会话管理；`2eeb86e` 恢复附件展示；`57484d6` 交接；`fc546a8` 三档权限（用户已验收）；`149630f` 模型/思考等级基础实现；`552ff7e` card/设置多选；`bcdfa66` 宽度/节点/右侧读数；`8a24e04` 模型范围/默认。后续交接文档提交见最新 git log。
 
 ```bash
 npm ci --ignore-scripts
