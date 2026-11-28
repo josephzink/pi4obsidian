@@ -16,7 +16,7 @@ function create(scenario?: string, options: Partial<ChatOptions> = {}): ChatSess
   const fixture = resolve('tests/fixtures/fake-pi.mjs');
   return new ChatSession({ vaultPath: vault, executablePath: fixture, bridgePath: fixture, timeoutMs: 1_000,
     env: { PATH: process.env.PATH, HOME: vault, FAKE_PI_MODELS: scenario },
-    modelPolicy: () => ({ visibleModels: preferences.visibleModels, defaultModel: preferences.defaultModel }), ...options });
+    modelPolicy: () => ({ visibleModels: preferences.visibleModels, defaultModel: preferences.defaultModel, defaultEffort: preferences.defaultEffort }), ...options });
 }
 beforeEach(async () => {
   vault = await realpath(await mkdtemp(join(tmpdir(), 'pi-model-policy-')));
@@ -51,6 +51,22 @@ it('明确默认优先于范围内的 Pi 全局默认，默认变更仅影响下
   await chat.close();
   await chat.connect();
   expect(chat.state.models.current?.provider).toBe('other');
+});
+
+it.each(['no-levels', 'clamp', 'reject-level'])('配置的默认 effort 无法确认或未采用 (%s) 时不进入 idle', async (scenario) => {
+  chat = create(scenario);
+  await preferences.setDefaultModel(reasoning);
+  await preferences.setDefaultEffort('high');
+  const phases: string[] = [];
+  const dispose = chat.subscribe((state) => phases.push(state.phase));
+  await expect(chat.connect()).rejects.toThrow();
+  expect(phases).not.toContain('idle');
+  expect(chat.state.phase).toBe('error');
+  await expect(chat.send('不应发送')).rejects.toThrow('尚未空闲');
+  dispose();
+  await preferences.setDefaultEffort(null);
+  await chat.connect();
+  expect(chat.state.models.thinkingLevel).toBe('low');
 });
 
 it('自动模式保留范围内的 Pi 当前模型；未限制旧设置保持兼容', async () => {
@@ -168,9 +184,9 @@ it('恢复保留历史模型/effort、不套默认；范围外仅禁发，不自
   await vi.waitFor(() => expect(chat.state.phase).toBe('idle'));
   const file = chat.state.sessionFile!;
   const before = await readFile(file, 'utf8');
-  await preferences.setDefaultModel(other);
+  await preferences.setDefaultEffort('high');
   await chat.newSession();
-  expect(chat.state.models.current?.provider).toBe('other');
+  expect(chat.state.models.thinkingLevel).toBe('high');
   await chat.restoreSession(file);
   expect(chat.state.models.current?.id).toBe('reasoning');
   expect(chat.state.models.thinkingLevel).toBe('pi-custom-level');

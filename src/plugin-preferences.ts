@@ -13,23 +13,37 @@ export class PluginPreferences {
     const defaultModel = readModelKey(data.defaultModel);
     this.data = { ...data, piPath: typeof data.piPath === 'string' ? data.piPath : '', visibleModels: selected,
       defaultModel: defaultModel && (selected === null || selected.includes(defaultModel)) ? defaultModel : null };
+    if (!this.defaultModel || !validText(data.defaultEffort)) delete this.data.defaultEffort;
   }
   get piPath(): string { return this.data.piPath as string; }
   get visibleModels(): VisibleModels { return this.data.visibleModels === null ? null : [...this.data.visibleModels as string[]]; }
   get defaultModel(): string | null { return this.data.defaultModel as string | null; }
+  get defaultEffort(): string | undefined { return this.data.defaultEffort as string | undefined; }
   subscribe(listener: () => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   setPiPath(path: string): Promise<void> { this.data.piPath = path; return this.save(); }
   setVisibleModels(keys: VisibleModels): Promise<void> {
     const selected = readSelection(keys);
     this.data.visibleModels = selected;
-    if (this.defaultModel && selected !== null && !selected.includes(this.defaultModel)) this.data.defaultModel = null;
+    if (this.defaultModel && selected !== null && !selected.includes(this.defaultModel)) {
+      this.data.defaultModel = null;
+      delete this.data.defaultEffort;
+    }
     return this.save();
   }
   async setDefaultModel(key: string | null): Promise<void> {
     const normalized = readModelKey(key);
     if (key !== null && !normalized) throw new Error('默认模型标识无效。');
     if (normalized && this.visibleModels !== null && !this.visibleModels.includes(normalized)) throw new Error('默认模型必须在勾选范围内。');
+    if (normalized !== this.defaultModel) delete this.data.defaultEffort;
     this.data.defaultModel = normalized;
+    await this.save();
+  }
+  async setDefaultEffort(level: string | null): Promise<void> {
+    if (level === null) delete this.data.defaultEffort;
+    else {
+      if (!this.defaultModel || !validText(level)) throw new Error('请先选择默认模型及其支持的 effort。');
+      this.data.defaultEffort = level;
+    }
     await this.save();
   }
 

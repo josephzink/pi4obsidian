@@ -29,7 +29,7 @@ beforeEach(async () => {
   vault = await realpath(await mkdtemp(join(tmpdir(), 'pi-model-preferences-ui-')));
   const fixture = resolve('tests/fixtures/fake-pi.mjs');
   chat = new ChatSession({ vaultPath: vault, bridgePath: fixture, executablePath: fixture, env: { PATH: process.env.PATH, HOME: vault },
-    modelPolicy: () => ({ visibleModels: preferences.visibleModels, defaultModel: preferences.defaultModel }) });
+    modelPolicy: () => ({ visibleModels: preferences.visibleModels, defaultModel: preferences.defaultModel, defaultEffort: preferences.defaultEffort }) });
   currentSession = chat;
   sessionListeners = new Set();
   opened = 0;
@@ -58,7 +58,7 @@ it('设置页面不启动隐藏 Pi 或默认批准信任，未连接提示先在
 
 it('按 provider 分组多选，搜索过滤模型名称/ID，勾选不会丢失被过滤的其他模型', async () => {
   await chat.connect();
-  expect(Array.from(host.querySelectorAll('legend')).map((item) => item.textContent)).toEqual(['fixture', 'other']);
+  expect(Array.from(host.querySelectorAll('summary')).map((item) => item.textContent)).toEqual(['fixture', 'other']);
   expect(boxes()).toHaveLength(3);
   expect(boxes().every((item) => item.checked)).toBe(true);
   const input = search('思考');
@@ -170,6 +170,56 @@ it('默认模型仅列勾选项，搜索不改变默认选择，保存重载保�
   expect(chat.state.models.current?.provider).toBe('other');
   await chat.newSession();
   expect(chat.state.models.current?.id).toBe('reasoning');
+});
+
+it('默认模型、默认 effort 和搜索框在模型列表上方，provider 可独立折叠且搜索后恢复原状态', async () => {
+  await chat.connect();
+  expect(Array.from(host.querySelectorAll('select, input[type=search], .pi-model-preference-list')).map((el) => el.id.split('-').at(-1) || el.className))
+    .toEqual(['default', 'effort', expect.stringMatching(/^\d+$/u), 'pi-model-preference-list']);
+  const group = (provider: string) => host.querySelector<HTMLDetailsElement>(`details[data-provider=${provider}]`)!;
+  group('fixture').querySelector('summary')!.click();
+  expect(group('fixture').open).toBe(false);
+  expect(group('other').open).toBe(true);
+  checkbox('other', 'offline').click();
+  expect(group('fixture').open).toBe(false);
+  search('reasoning');
+  expect(group('fixture').open).toBe(true);
+  expect(group('other')).toBeNull();
+  search('');
+  expect(group('fixture').open).toBe(false);
+  expect(group('other').open).toBe(true);
+  group('fixture').querySelector('summary')!.click();
+  expect(group('fixture').open).toBe(true);
+});
+
+it('默认 effort 使用具体默认模型的 Pi 档位，保存后不改活动会话，搜索和重载不丢设置', async () => {
+  await chat.connect();
+  const reasoning = key('fixture', 'reasoning');
+  const effort = () => host.querySelector<HTMLSelectElement>('select[id$=-effort]')!;
+  const options = () => Array.from(effort().options, (option) => option.value);
+  expect(effort().disabled).toBe(true);
+  await preferences.setDefaultModel(reasoning);
+  expect(options()).toEqual(['']);
+  expect(effort().disabled).toBe(true);
+  expect(chat.state.models.current?.id).toBe('offline');
+  await chat.setModel('fixture', 'reasoning');
+  await chat.setModel('other', 'offline');
+  expect(options()).toEqual(['', 'off', 'low', 'high', 'pi-custom-level']);
+  effort().value = 'pi-custom-level';
+  effort().dispatchEvent(new Event('change', { bubbles: true }));
+  await vi.waitFor(async () => expect(JSON.parse(await readFile(join(vault, 'data.json'), 'utf8')).defaultEffort).toBe('pi-custom-level'));
+  search('other');
+  expect(effort().value).toBe('pi-custom-level');
+  expect(chat.state.models.thinkingLevel).toBe('off');
+  panel.destroy();
+  preferences = new PluginPreferences(JSON.parse(await readFile(join(vault, 'data.json'), 'utf8')), async () => {});
+  mount();
+  expect(effort().value).toBe('pi-custom-level');
+  await chat.newSession();
+  expect(chat.state.models.thinkingLevel).toBe('pi-custom-level');
+  await preferences.setDefaultModel(key('other', 'offline'));
+  expect(effort().value).toBe('');
+  expect(options()).toEqual(['', 'off']);
 });
 
 it('暂不可用的默认明确展示而非静默显示自动，并可显式清除', async () => {

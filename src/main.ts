@@ -52,7 +52,7 @@ export default class PiPlugin extends Plugin {
         vaultPath,
         bridgePath: resolve(vaultPath, this.manifest.dir ?? join(this.app.vault.configDir, 'plugins', this.manifest.id), 'pi-bridge.mjs'),
         contextSource: obsidianContext(this.app, vaultPath),
-        modelPolicy: () => ({ visibleModels: this.preferences.visibleModels, defaultModel: this.preferences.defaultModel }),
+        modelPolicy: () => ({ visibleModels: this.preferences.visibleModels, defaultModel: this.preferences.defaultModel, defaultEffort: this.preferences.defaultEffort }),
       });
       for (const listener of this.sessionListeners) listener();
     }

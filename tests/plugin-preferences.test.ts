@@ -92,6 +92,20 @@ it('默认模型只保存 provider/ID，必须在范围内；路径编辑与重�
   expect(saved.defaultModel).toBeNull();
 });
 
+it('默认 effort 随默认模型串行保存，移出范围时在同次写入清除', async () => {
+  let saved: Record<string, unknown> = {};
+  const preferences = new PluginPreferences(undefined, async (data) => { saved = data; });
+  await expect(preferences.setDefaultEffort('high')).rejects.toThrow('先选择默认模型');
+  const key = modelKey(models[0]);
+  await preferences.setDefaultModel(key);
+  await preferences.setDefaultEffort('high');
+  await preferences.setPiPath('/edited/pi');
+  expect(new PluginPreferences(saved, async () => {}).defaultEffort).toBe('high');
+  await preferences.setVisibleModels([modelKey(models[1])]);
+  expect(saved).toMatchObject({ defaultModel: null, piPath: '/edited/pi' });
+  expect(saved).not.toHaveProperty('defaultEffort');
+});
+
 it('默认无效或不在范围内时规范化为空；暂不可用但仍在范围内的默认保留', () => {
   const missing = modelKey({ provider: 'missing', id: 'later' });
   expect(new PluginPreferences({ defaultModel: 'bad' }, async () => {}).defaultModel).toBeNull();

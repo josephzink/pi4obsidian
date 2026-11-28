@@ -91,6 +91,10 @@ export class ChatSession {
   private historyRequest?: Promise<void>;
   private changingPermission = false;
   private changingModels = false;
+  private observedLevels = new Map<string, string[]>();
+
+  /** Capabilities previously confirmed for this exact model, not a catalog guess. */
+  modelLevels(key: string): string[] { return [...(this.observedLevels.get(key) ?? [])]; }
 
   constructor(private readonly options: ChatOptions) {}
   get state(): ChatState {
@@ -253,6 +257,10 @@ export class ChatSession {
           this.current.models.levels = parseLevels(levels.value.levels);
           if (!this.current.models.thinkingLevel || !this.current.models.levels.includes(this.current.models.thinkingLevel)) throw new Error('Pi 的当前思考等级与能力列表不一致，请刷新或检查版本。');
         } catch (error) { this.current.models.levels = []; errors.push(`无法查询 Pi 思考等级：${this.safeError(error).message}`); }
+        if (key) {
+          if (this.current.models.levels.length) this.observedLevels.set(key, this.current.models.levels);
+          else this.observedLevels.delete(key);
+        }
         if (errors.length) throw new Error(errors.join('\n'));
         return state;
       }
@@ -393,7 +401,10 @@ export class ChatSession {
         // Transport/protocol failures, however, already invalidated the connection.
         if (epoch !== this.epoch || this.current.phase === 'error') throw error;
       }
-      if (resumeFile === undefined) state = await this.initializeModel(this.rpc, epoch, state, policy);
+      if (resumeFile === undefined) {
+        state = await this.initializeModel(this.rpc, epoch, state, policy);
+        if (policy.defaultModel && policy.defaultEffort) state = await this.initializeEffort(this.rpc, epoch, policy.defaultModel, policy.defaultEffort);
+      }
       if (!this.current.models.current) throw new Error('Pi 没有可用模型。请先在终端登录并配置模型，再重新连接。');
       if (epoch !== this.epoch) throw new Error('连接已取消。');
       if (this.current.phase === 'error') throw new Error(this.current.error ?? 'Pi 连接已失效。');
@@ -432,6 +443,36 @@ export class ChatSession {
     if (epoch !== this.epoch) throw new Error('连接已取消。');
     if (modelKey(target) !== modelKey(this.current.models.current)) throw new Error('Pi 未采用插件选择的默认模型，已断开；请检查设置后重新连接。');
     return state;
+  }
+
+  private async initializeEffort(rpc: RpcProcess, epoch: number, target: string, level: string): Promise<WireRecord> {
+    const state = await rpc.request('get_state');
+    if (epoch !== this.epoch) throw new Error('连接已取消。');
+    if (this.current.models.uncertain || modelKey(this.current.models.current) !== target || modelKey(parseModel(state.model)) !== target) {
+      throw new Error('无法确认插件默认模型，未应用默认 effort。');
+    }
+    if (!this.current.models.levels.includes(level)) {
+      throw new Error('Pi 未确认默认模型支持此 effort，请在插件设置中重新选择或改为跟随 Pi。');
+    }
+    if (state.thinkingLevel === level) {
+      this.current.models.thinkingLevel = level;
+      return state;
+    }
+    if (state.isStreaming || state.isCompacting || Number(state.pendingMessageCount) > 0 || this.current.phase === 'running' || this.current.dialogs.length) {
+      throw new Error('Pi 仍在运行，不能应用默认 effort，请停止后重新连接。');
+    }
+    try { await rpc.request('set_thinking_level', { level }); }
+    catch (error) {
+      // Pi or an extension may have changed state even when the command failed.
+      if (epoch !== this.epoch) throw error;
+      await this.queryModelSettings(rpc, epoch).catch(() => {});
+      throw new Error(`应用默认 effort 失败：${this.safeError(error).message}`);
+    }
+    const confirmed = await this.queryModelSettings(rpc, epoch);
+    if (modelKey(this.current.models.current) !== target || this.current.models.thinkingLevel !== level) {
+      throw new Error('Pi 未应用插件默认 effort，已断开；请检查插件设置或改为跟随 Pi。');
+    }
+    return confirmed;
   }
 
   searchContextPaths(query: string): string[] {

@@ -1,6 +1,6 @@
 import { modelKey, type ChatModel, type ModelSettings } from './model-settings';
 
-export interface ModelPolicy { visibleModels: string[] | null; defaultModel: string | null }
+export interface ModelPolicy { visibleModels: string[] | null; defaultModel: string | null; defaultEffort?: string }
 
 export function modelScopeError(model: Pick<ChatModel, 'provider' | 'id'> | undefined, policy: ModelPolicy): string | undefined {
   if (policy.visibleModels?.length === 0) return '尚未选择可用模型，请在插件设置中勾选模型范围。';
