@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import type { WorkspaceLeaf } from 'obsidian';
 import type PiPlugin from '../src/main';
@@ -37,7 +37,13 @@ beforeEach(async () => {
   root = view.contentEl;
   input = root.querySelector('textarea')!;
 });
-afterEach(async () => { await view?.onClose(); style?.remove(); document.body.replaceChildren(); });
+afterEach(async () => { await view?.onClose(); style?.remove(); vi.restoreAllMocks(); document.body.replaceChildren(); });
+
+function pathCard(): HTMLElement | null { return document.querySelector('.pi-context-path-card'); }
+function hoverPath(chip: HTMLElement): string | null | undefined {
+  chip.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+  return pathCard()?.querySelector('.pi-context-path-value')?.textContent;
+}
 
 it('输入 @ 后保持输入焦点；选中的文件标签在输入框顶部，可直接移除', () => {
   input.focus();
@@ -49,7 +55,8 @@ it('输入 @ 后保持输入焦点；选中的文件标签在输入框顶部，�
   root.querySelector<HTMLButtonElement>('[role=option]')!.click();
   const contexts = root.querySelector<HTMLElement>('.pi-chat-context')!;
   expect(contexts.textContent).toBe('同名.md×');
-  expect(contexts.querySelector<HTMLElement>('.pi-chat-context-chip')?.title).toBe('乙/同名.md');
+  expect(hoverPath(contexts.querySelector<HTMLElement>('.pi-chat-context-chip')!)).toBe('乙/同名.md');
+  expect(contexts.querySelector('[title]')).toBeNull();
   expect(contexts.querySelector('strong')).toBeNull();
   expect(Array.from(root.querySelectorAll('button')).some((button) => ['@ 笔记', '当前笔记', '加入本次任务'].includes(button.textContent ?? ''))).toBe(false);
   expect(contexts.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -67,7 +74,8 @@ it('编辑器选区自动成为可移除的上下文，无确认按钮，原文�
   expect(contexts.querySelector('script')).toBeNull();
   expect(contexts.textContent).not.toContain('甲/同名.md');
   expect(contexts.textContent).not.toContain('选区（行');
-  expect(contexts.querySelector<HTMLElement>('.pi-chat-context-chip')?.title).toBe('甲/同名.md · 选区（行 2–3）');
+  expect(hoverPath(contexts.querySelector<HTMLElement>('.pi-chat-context-chip')!)).toBe('甲/同名.md');
+  expect(pathCard()?.textContent).toContain('行 2–3');
   expect(root.textContent).not.toContain('加入本次任务');
   expect(root.textContent).not.toContain('尚未附加');
   expect(chat.state.contexts).toEqual([expect.objectContaining({ kind: 'selection', text: active.selections[0]!.text })]);
@@ -103,7 +111,8 @@ it('文件、目录与选区统一限宽并用 CSS 省略，悬停保留完整�
   expect(chips.map((chip) => chip.querySelector('.pi-chat-chip-source')?.textContent)).toEqual([
     fileName, `${directoryName}/`, selectedText.replace(/\s+/gu, ' ').trim(),
   ]);
-  expect(chips.map((chip) => chip.title)).toEqual([filePath, `${directoryPath}/`, `${filePath} · 选区（行 1–2）`]);
+  expect(chips.map(hoverPath)).toEqual([filePath, `${directoryPath}/`, filePath]);
+  expect(pathCard()?.textContent).toContain('行 1–2');
   for (const chip of chips) {
     const label = chip.querySelector<HTMLElement>('.pi-chat-chip-source')!;
     expect(getComputedStyle(chip).maxWidth).toBe('220px');
@@ -124,7 +133,89 @@ it('同名文件标签通过悬停路径区分来源', () => {
   for (const path of notes) chat.addContextPath(path);
   const chips = Array.from(root.querySelectorAll<HTMLElement>('.pi-chat-context-chip'));
   expect(chips.map((chip) => chip.querySelector('.pi-chat-chip-source')?.textContent)).toEqual(['同名.md', '同名.md']);
-  expect(chips.map((chip) => chip.title)).toEqual(notes);
+  expect(chips.map(hoverPath)).toEqual(notes);
+});
+
+it('聊天框与空白区域没有 tooltip，只有上下文标签显示路径卡片', () => {
+  chat.addContextPath(notes[0]!);
+  const chip = root.querySelector<HTMLElement>('.pi-chat-context-chip')!;
+  expect(root.getAttribute('title')).toBe(''); // Blocks a native title inherited from the host pane.
+  expect(input.getAttribute('aria-label')).toBeNull(); // Obsidian may turn aria-label into a generic hover tooltip.
+  expect(root.querySelector(`label[for="${input.id}"]`)?.textContent).toBe('任务内容');
+  input.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+  root.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+  expect(pathCard()).toBeNull();
+  hoverPath(chip);
+  expect(pathCard()).not.toBeNull();
+  expect(root.querySelector('[title]')).toBeNull();
+  chip.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: input }));
+  expect(pathCard()).toBeNull();
+});
+
+it('路径卡片向上浮出滚动容器，长路径安全换行且横向不越过窗口边缘', () => {
+  const path = `资料/${'<img src=x onerror=alert(1)>'.repeat(10)}.md`;
+  notes.push(path);
+  chat.addContextPath(path);
+  const chip = root.querySelector<HTMLElement>('.pi-chat-context-chip')!;
+  const original = HTMLElement.prototype.getBoundingClientRect;
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this === chip) return { x: 980, y: 480, left: 980, right: 1120, top: 480, bottom: 510, width: 140, height: 30, toJSON: () => ({}) };
+    if (this.classList.contains('pi-context-path-card')) return { x: 0, y: 0, left: 0, right: 300, top: 0, bottom: 92, width: 300, height: 92, toJSON: () => ({}) };
+    return original.call(this);
+  });
+  expect(hoverPath(chip)).toBe(path);
+  const card = pathCard()!;
+  expect(card.parentElement).toBe(document.body);
+  expect(card.getAttribute('role')).toBe('tooltip');
+  expect(card.querySelector('img')).toBeNull();
+  expect(getComputedStyle(card).position).toBe('fixed');
+  expect(Number.parseFloat(card.style.top)).toBe(388);
+  expect(Number.parseFloat(card.style.left)).toBeGreaterThanOrEqual(8);
+  expect(Number.parseFloat(card.style.left) + 300).toBeLessThanOrEqual(window.innerWidth - 8);
+});
+
+it('可将鼠标移入卡片阅读；移回输入框、Escape、滚动、移除标签和关闭视图均收起卡片', async () => {
+  chat.addContextPath(notes[0]!);
+  let chip = root.querySelector<HTMLElement>('.pi-chat-context-chip')!;
+  hoverPath(chip);
+  const card = pathCard()!;
+  chip.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: card }));
+  expect(pathCard()).toBe(card);
+  card.querySelector('.pi-context-path-surface')!.dispatchEvent(new Event('scroll'));
+  expect(pathCard()).toBe(card);
+  card.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: input }));
+  expect(pathCard()).toBeNull();
+  hoverPath(chip);
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  expect(pathCard()).toBeNull();
+  hoverPath(chip);
+  root.querySelector('.pi-chat-context')!.dispatchEvent(new Event('scroll'));
+  expect(pathCard()).toBeNull();
+  hoverPath(chip);
+  window.dispatchEvent(new Event('resize'));
+  expect(pathCard()).toBeNull();
+  hoverPath(chip);
+  chip.querySelector<HTMLButtonElement>('button')!.click();
+  expect(pathCard()).toBeNull();
+  chat.addContextPath(notes[1]!);
+  chip = root.querySelector<HTMLElement>('.pi-chat-context-chip')!;
+  hoverPath(chip);
+  await view.onClose();
+  expect(pathCard()).toBeNull();
+  hoverPath(chip);
+  expect(pathCard()).toBeNull();
+});
+
+it('键盘聚焦移除按钮也可读取来源，失焦输入框后不显示卡片', () => {
+  chat.addContextPath(notes[0]!);
+  const remove = root.querySelector<HTMLButtonElement>('.pi-chat-context-chip button')!;
+  remove.focus();
+  expect(pathCard()?.querySelector('.pi-context-path-value')?.textContent).toBe(notes[0]);
+  expect(remove.getAttribute('aria-describedby')).toBe(pathCard()?.id);
+  expect(remove.getAttribute('aria-label')).toBeNull();
+  input.focus();
+  expect(pathCard()).toBeNull();
+  expect(remove.hasAttribute('aria-describedby')).toBe(false);
 });
 
 it('关闭视图时移除弹层监听器，旧输入框不能重新打开文件选择', async () => {

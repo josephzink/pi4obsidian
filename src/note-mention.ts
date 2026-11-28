@@ -29,7 +29,8 @@ export class NoteMention {
     this.list = doc.createElement('div');
     this.list.id = `pi-note-options-${++nextId}`;
     this.list.setAttribute('role', 'listbox');
-    this.list.setAttribute('aria-label', 'Vault 笔记与目录');
+    this.hint.id = `${this.list.id}-hint`;
+    this.list.setAttribute('aria-labelledby', this.hint.id);
     this.popup.append(this.hint, this.list);
     host.append(this.popup);
     input.setAttribute('aria-controls', this.list.id);
@@ -102,7 +103,6 @@ export class NoteMention {
       option.id = `${this.list.id}-${index}`;
       option.setAttribute('role', 'option');
       option.textContent = path;
-      option.title = path;
       option.onclick = () => this.pick(index);
       this.list.append(option);
     }

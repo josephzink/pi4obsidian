@@ -4,6 +4,9 @@ import { ChatSession, type ChatDialog, type ChatEntry, type ChatState, type Dial
 import type PiPlugin from './main';
 import { contextLabel } from './note-context';
 import { NoteMention } from './note-mention';
+import { ContextPathCard } from './context-path-card';
+
+let nextViewId = 0;
 
 export const VIEW_TYPE = 'pi4obsidian-chat';
 const phases: Record<ChatState['phase'], string> = {
@@ -29,6 +32,8 @@ export class ChatView extends ItemView {
   private composer!: HTMLTextAreaElement;
   private contextList!: HTMLElement;
   private contextKey?: string;
+  private contextPathCard?: ContextPathCard;
+  private removeLabelId = '';
   private notePicker?: NoteMention;
   private dialogArea!: HTMLElement;
   private entries = new Map<string, EntryElements>();
@@ -48,8 +53,11 @@ export class ChatView extends ItemView {
     this.closed = false;
     this.localError = undefined;
     this.contextKey = undefined;
+    this.contextPathCard?.destroy();
     this.contentEl.empty();
     this.contentEl.addClass('pi4obsidian-chat');
+    this.contentEl.setAttribute('title', ''); // Do not inherit a native tooltip from the host pane.
+    const id = `pi-chat-${++nextViewId}`;
     const header = this.contentEl.createDiv({ cls: 'pi-chat-header' });
     header.createEl('strong', { text: 'Pi' });
     this.status = header.createEl('span', { attr: { role: 'status', 'aria-live': 'polite' } });
@@ -59,7 +67,8 @@ export class ChatView extends ItemView {
     warning.createEl('p', { text: '点击连接将使用本机 Pi 配置。Pi 可直接修改文件、执行命令，也可能访问 Vault 之外的内容。此版本尚无只读或逐次确认模式。' });
     warning.createEl('p', { text: '会话保存到 Vault 根目录的 .pi4obsidian/sessions/。历史可能含笔记和工具输出；请检查同步和版本管理规则。TUI 专属扩展界面不受支持。' });
     this.errors = this.contentEl.createDiv({ cls: 'pi-chat-error', attr: { role: 'alert' } });
-    this.log = this.contentEl.createDiv({ cls: 'pi-chat-log', attr: { role: 'log', 'aria-label': 'Pi 对话' } });
+    this.contentEl.createSpan({ cls: 'pi-chat-sr-only', text: 'Pi 对话', attr: { id: `${id}-log-label` } });
+    this.log = this.contentEl.createDiv({ cls: 'pi-chat-log', attr: { role: 'log', 'aria-labelledby': `${id}-log-label` } });
     this.log.onclick = (event) => {
       const anchor = (event.target as HTMLElement).closest<HTMLAnchorElement>('a');
       if (!anchor) return;
@@ -72,9 +81,14 @@ export class ChatView extends ItemView {
     };
     this.dialogArea = this.contentEl.createDiv({ cls: 'pi-chat-dialogs' });
     const form = this.contentEl.createEl('form', { cls: 'pi-chat-composer' });
-    this.contextList = form.createDiv({ cls: 'pi-chat-context', attr: { role: 'group', 'aria-label': '已添加的笔记上下文' } });
+    form.createSpan({ cls: 'pi-chat-sr-only', text: '已添加的笔记上下文', attr: { id: `${id}-context-label` } });
+    this.contextList = form.createDiv({ cls: 'pi-chat-context', attr: { role: 'group', 'aria-labelledby': `${id}-context-label` } });
+    this.contextPathCard = new ContextPathCard(this.contextList);
+    this.removeLabelId = `${id}-remove-label`;
+    form.createSpan({ cls: 'pi-chat-sr-only', text: '移除上下文', attr: { id: this.removeLabelId } });
     const inputArea = form.createDiv({ cls: 'pi-chat-input-area' });
-    this.composer = inputArea.createEl('textarea', { attr: { rows: '4', placeholder: '向 Pi 下达任务…输入 @ 选择笔记或目录', 'aria-label': '任务内容' } });
+    form.createEl('label', { cls: 'pi-chat-sr-only', text: '任务内容', attr: { for: `${id}-task` } });
+    this.composer = inputArea.createEl('textarea', { attr: { id: `${id}-task`, rows: '4', placeholder: '向 Pi 下达任务…输入 @ 选择笔记或目录' } });
     const actions = form.createDiv({ cls: 'pi-chat-actions' });
     this.stopButton = actions.createEl('button', { text: '停止', attr: { type: 'button' } });
     this.sendButton = actions.createEl('button', { text: '发送', cls: 'mod-cta', attr: { type: 'submit' } });
@@ -107,6 +121,8 @@ export class ChatView extends ItemView {
     this.closed = true;
     this.notePicker?.destroy();
     this.notePicker = undefined;
+    this.contextPathCard?.destroy();
+    this.contextPathCard = undefined;
     this.unsubscribe?.();
     clearTimeout(this.renderTimer);
     this.renderTimer = undefined;
@@ -164,16 +180,18 @@ export class ChatView extends ItemView {
     const key = `${locked}:${contexts.map(({ id }) => id).join(',')}`;
     if (key === this.contextKey) return;
     this.contextKey = key;
+    this.contextPathCard?.hide();
     this.contextList.empty();
     if (!contexts.length) return;
     const chips = this.contextList.createDiv({ cls: 'pi-chat-context-chips' });
     for (const item of contexts) {
-      const label = contextLabel(item);
-      const row = chips.createDiv({ cls: `pi-chat-context-chip pi-chat-context-${item.kind}`, attr: { title: label } });
+      const row = chips.createDiv({ cls: `pi-chat-context-chip pi-chat-context-${item.kind}` });
+      this.contextPathCard?.bind(row, item);
       const text = item.kind === 'selection' ? item.text.replace(/\s+/gu, ' ').trim()
         : `${item.path.split('/').at(-1) ?? item.path}${item.kind === 'directory' ? '/' : ''}`;
-      row.createSpan({ cls: 'pi-chat-chip-source', text });
-      const remove = row.createEl('button', { text: '×', attr: { type: 'button', 'aria-label': `移除 ${label}` } });
+      const sourceId = `${this.removeLabelId}-${item.id}`;
+      row.createSpan({ cls: 'pi-chat-chip-source', text, attr: { id: sourceId } });
+      const remove = row.createEl('button', { text: '×', attr: { type: 'button', 'aria-labelledby': `${this.removeLabelId} ${sourceId}` } });
       remove.disabled = locked;
       remove.onclick = () => this.run(async () => this.chat!.removeContext(item.id));
     }
