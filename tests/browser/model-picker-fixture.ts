@@ -97,10 +97,14 @@ const fixture = {
 // Render the actual ChatView tab DOM with presentation-only data. No Pi/Vault
 // adapter is involved; process and interaction routing are covered in Vitest.
 const tabListeners = new Set<() => void>();
-const tabItems = ['test 读一下内容', 'Pi', 'Pi'].map((title, index) => ({
+const tabTitles = ['test 读一下内容', 'Pi', 'Pi'];
+const presentationTab = (title: string, index: number) => ({
   id: `geometry-${index}`, draft: '', draftVersion: 0, closing: false,
   session: { state: { ...initial(), entries: [{ id: `task-${index}`, role: 'user' as const, text: title }] } },
-}));
+});
+const initialTabs = tabTitles.map(presentationTab);
+const tabItems = [...initialTabs];
+let nextTab = initialTabs.length;
 let selectedTab = tabItems[2]!.id;
 const emitTabs = () => { for (const listener of tabListeners) listener(); };
 const tabModel = {
@@ -108,6 +112,11 @@ const tabModel = {
   get active() { return tabItems.find((tab) => tab.id === selectedTab); },
   get: (id: string) => tabItems.find((tab) => tab.id === id),
   select(id: string) { selectedTab = id; emitTabs(); },
+  create() {
+    const tab = presentationTab('新会话', nextTab++);
+    tabItems.push(tab); selectedTab = tab.id; emitTabs();
+    return tab;
+  },
   subscribe(listener: () => void) { tabListeners.add(listener); listener(); return () => tabListeners.delete(listener); },
 };
 const tabView = new ChatView({ app: {} } as unknown as WorkspaceLeaf, {
@@ -124,9 +133,24 @@ const tabFixture = {
     tabView.contentEl.style.display = 'flex';
     tabView.contentEl.style.width = '440px';
     document.body.dataset.theme = theme;
+    tabView.contentEl.style.removeProperty('background-color');
+    tabView.contentEl.style.removeProperty('--background-modifier-hover');
+    tabItems.splice(0, tabItems.length, ...initialTabs);
     selectedTab = tabItems[2]!.id;
-    tabItems[0]!.session.state.entries[0]!.text = 'test 读一下内容';
+    tabItems.forEach((tab, index) => {
+      tab.session.state.entries[0]!.text = tabTitles[index]!;
+      tab.session.state.dialogs = [];
+    });
+    emitTabs();
+  },
+  singleOnSidebarBackground() {
+    tabItems.splice(1);
+    selectedTab = tabItems[0]!.id;
     tabItems[0]!.session.state.dialogs = [];
+    tabItems[0]!.session.state.entries[0]!.text = 'Pi';
+    tabView.contentEl.style.width = '480px';
+    tabView.contentEl.style.backgroundColor = 'var(--background-secondary)';
+    tabView.contentEl.style.setProperty('--background-modifier-hover', 'var(--background-secondary)');
     emitTabs();
   },
   width(width: number) { tabView.contentEl.style.width = `${width}px`; },

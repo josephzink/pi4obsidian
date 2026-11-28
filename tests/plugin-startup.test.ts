@@ -295,6 +295,31 @@ async function sendHold(): Promise<void> {
   expect(plugin.chatSession?.state.phase).toBe('running');
 }
 
+it('#10 首次打开默认选中第一个，每次新建立即选中新标签，点击其他区域不取消选中', async () => {
+  await boot();
+  const expectSelected = (index: number) => {
+    const buttons = tabButtons();
+    expect(buttons.filter((button) => button.getAttribute('aria-selected') === 'true')).toEqual([buttons[index]]);
+    expect(root().querySelectorAll('.pi-chat-tab.is-active')).toHaveLength(1);
+    expect(buttons[index]!.parentElement!.classList.contains('is-active')).toBe(true);
+    expect(plugin.sessionTabs!.active!.id).toBe(buttons[index]!.dataset.tab);
+  };
+  expectSelected(0);
+  const outside = document.body.createEl('button', { text: '宿主其他区域' });
+  for (let index = 1; index <= 3; index++) {
+    root().querySelector<HTMLButtonElement>('[aria-label="新建会话"]')!.click();
+    expectSelected(index); // Already selected before Pi finishes connecting.
+    await vi.waitFor(() => expect(plugin.chatSession!.state.phase).toBe('idle'));
+    draft(`第 ${index} 个新标签的草稿`);
+    input().focus(); input().click(); expectSelected(index);
+    outside.focus(); outside.click(); expectSelected(index);
+  }
+  selectTab(0);
+  outside.focus(); outside.click(); expectSelected(0);
+  await plugin.openChat();
+  expectSelected(0);
+});
+
 it('#10 两个真实子进程的任务重叠，切换、停止、异常只影响各自标签', async () => {
   await boot();
   const a = plugin.chatSession!;

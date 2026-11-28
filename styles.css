@@ -5,8 +5,10 @@
 .pi-chat-tabs { display: flex; align-items: center; gap: 4px; min-height: 28px; overflow-x: auto; overflow-y: hidden; flex-shrink: 0; }
 .pi-chat-tab-list { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
 .pi-chat-tab { display: flex; align-items: center; flex: 0 0 128px; width: 128px; min-width: 0; height: 28px; padding: 0 4px; box-sizing: border-box; border: 0; border-radius: 5px; background: transparent; color: var(--text-faint, var(--text-muted)); }
-.pi-chat-tab:has([aria-selected=true]) { background: var(--background-secondary); color: var(--text-normal); }
-.pi-chat-tab:is(:hover, :focus-within) { background: var(--background-modifier-hover, var(--background-secondary)); color: var(--text-normal); }
+/* Selection belongs to the current session, never to DOM focus. Tint the text
+   color so it remains visible even when the sidebar already uses secondary. */
+.pi-chat-tabs .pi-chat-tab.is-active { background: var(--background-modifier-hover, var(--background-secondary)); background: color-mix(in srgb, var(--text-normal) 8%, transparent); color: var(--text-normal); }
+.pi-chat-tab:not(.is-active):is(:hover, :focus-within) { background: var(--background-modifier-hover, var(--background-secondary)); color: var(--text-normal); }
 .pi-chat-tabs :is(.pi-chat-tab-select, .pi-chat-tab-close, .pi-chat-new-tab) { height: 28px; margin: 0; padding: 0; border: 0; box-shadow: none; background: transparent !important; color: inherit; }
 .pi-chat-tabs .pi-chat-tab-select { display: flex; flex: 1 1 auto; flex-direction: row; align-items: center; justify-content: flex-start; gap: 6px; min-width: 0; max-width: none; padding-inline-end: 6px; text-align: left; font-weight: 400; }
 .pi-chat-tab-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 20px; }

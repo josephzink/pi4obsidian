@@ -235,6 +235,7 @@ export class ChatView extends ItemView {
       elements.label.textContent = title;
       elements.status.textContent = status;
       elements.row.dataset.attention = String(state.dialogs.length > 0);
+      elements.row.classList.toggle('is-active', tab === active);
       elements.select.setAttribute('aria-selected', String(tab === active));
       elements.select.setAttribute('aria-label', `${title} · ${status}`);
       elements.select.tabIndex = tab === active ? 0 : -1;

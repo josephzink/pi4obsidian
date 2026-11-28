@@ -346,10 +346,53 @@ try {
     assert.equal(narrowTabs.statusPosition, 'static');
     assert(narrowTabs.statusHeight <= narrowTabs.rowHeight, 'pending interaction remains an inline text hint');
     assert(narrowTabs.addRight <= narrowTabs.right + 1, 'last + remains reachable by horizontal scrolling');
-    results.push({ theme: mode, adaptiveWidths: { short: short.width, long: long.width, narrow: narrow.width }, nodes: geometry.nodes, tabs: tabGeometry });
+    // A real sidebar can already use background-secondary. Persistent selection
+    // must still contrast with it and must not depend on hover or keyboard focus.
+    await evaluate('tabFixture.singleOnSidebarBackground()');
+    const clickAway = async () => {
+      await page('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 10, y: 10 });
+      await page('Input.dispatchMouseEvent', { type: 'mousePressed', x: 10, y: 10, button: 'left', buttons: 1, clickCount: 1 });
+      await page('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 10, y: 10, button: 'left', buttons: 0, clickCount: 1 });
+    };
+    const selectionSnapshot = () => evaluate(`(() => {
+      const panel = document.querySelector('.tabs-browser-fixture');
+      const tabs = [...panel.querySelectorAll('[role=tab]')];
+      const selected = tabs.find(tab => tab.getAttribute('aria-selected') === 'true');
+      const row = selected.parentElement;
+      return { index: tabs.indexOf(selected), selectedCount: panel.querySelectorAll('.pi-chat-tab.is-active').length, active: row.classList.contains('is-active'), background: getComputedStyle(row).backgroundColor, parentBackground: getComputedStyle(panel).backgroundColor, color: getComputedStyle(row).color, focused: selected === document.activeElement };
+    })()`);
+    const checkPersistentSelection = async (index) => {
+      const immediate = await selectionSnapshot();
+      assert.equal(immediate.index, index); assert.equal(immediate.selectedCount, 1); assert(immediate.active);
+      await evaluate(`document.querySelectorAll('.tabs-browser-fixture [role=tab]')[${index}].focus()`);
+      const focused = await selectionSnapshot();
+      assert(focused.focused);
+      const center = await evaluate(`(() => { const rect = document.querySelectorAll('.tabs-browser-fixture [role=tab]')[${index}].getBoundingClientRect(); return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }; })()`);
+      await page('Input.dispatchMouseEvent', { type: 'mouseMoved', ...center });
+      assert.equal((await selectionSnapshot()).background, focused.background);
+      await clickAway();
+      const blurred = await selectionSnapshot();
+      assert.equal(blurred.index, index); assert.equal(blurred.selectedCount, 1); assert(blurred.active);
+      assert.equal(blurred.focused, false, 'clicking the host background should really blur the tab');
+      assert.equal(blurred.background, focused.background, 'selected fill must survive blur/hover changes unchanged');
+      assert.equal(blurred.color, focused.color);
+      assert.notEqual(blurred.background, 'rgba(0, 0, 0, 0)');
+      assert.notEqual(blurred.background, blurred.parentBackground, 'selection remains visible on a secondary-colored sidebar');
+      return blurred;
+    };
+    await clickAway();
+    const tabSelections = [await checkPersistentSelection(0)];
+    for (let index = 1; index <= 2; index++) {
+      await evaluate(`document.querySelector('.tabs-browser-fixture .pi-chat-new-tab').click()`);
+      tabSelections.push(await checkPersistentSelection(index));
+    }
+    const selectedClip = await evaluate(`(() => { const { x, y, width, height } = document.querySelector('.tabs-browser-fixture').getBoundingClientRect(); return { x, y, width, height, scale: 2 }; })()`);
+    const selectedShot = await page('Page.captureScreenshot', { format: 'png', clip: selectedClip });
+    await writeFile(join(artifacts, `${mode}-tabs-selected.png`), Buffer.from(selectedShot.data, 'base64'));
+    results.push({ theme: mode, adaptiveWidths: { short: short.width, long: long.width, narrow: narrow.width }, nodes: geometry.nodes, tabs: tabGeometry, tabSelections });
   }
   await writeFile(join(artifacts, 'results.json'), JSON.stringify({ browser: version.product, results }, null, 2));
-  console.log(`Browser layout, pointer drag and keyboard checks passed in dark/light themes (${version.product}).\nArtifacts: ${artifacts}`);
+  console.log(`Browser layout, persistent tab selection, pointer drag and keyboard checks passed in dark/light themes (${version.product}).\nArtifacts: ${artifacts}`);
 } finally {
   if (socket?.readyState === WebSocket.OPEN) await request('Browser.close').catch(() => {});
   socket?.close();

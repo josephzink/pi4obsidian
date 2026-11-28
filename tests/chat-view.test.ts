@@ -59,6 +59,8 @@ it('会话标签为无图标的单行圆角样式，关闭按钮居左，状态�
   expect(getComputedStyle(status).position).toBe('absolute');
   expect(getComputedStyle(status).clipPath).toBe('inset(50%)');
   expect(select.getAttribute('aria-label')).toContain('未连接');
+  expect(select.getAttribute('aria-selected')).toBe('true');
+  expect(row.classList.contains('is-active')).toBe(true);
   expect(getComputedStyle(row.querySelector('.pi-chat-tab-title')!).textOverflow).toBe('ellipsis');
   expect(add.previousElementSibling).toBe(bar.querySelector('[role=tablist]'));
   expect(add.textContent).toBe('+');
