@@ -52,6 +52,8 @@ export class RpcProcess {
   private closePromise?: Promise<void>;
   private control?: Writable;
   private deadlinesPaused = false;
+  private stderrTail = '';
+  private nodeMissing = false;
 
   constructor(private readonly options: {
     executable: string;
@@ -70,13 +72,22 @@ export class RpcProcess {
     this.child = child;
     const fail = (error: Error) => this.fail(error);
     child.once('error', () => fail(new Error('无法启动 Pi。请在设置中指定可执行文件，并在终端确认 Pi 可正常运行。')));
-    child.once('exit', (code, signal) => {
-      if (!this.closing) fail(new Error(`Pi 已退出（${signal ?? code ?? '未知'}）。请检查终端 Pi 的登录、模型和扩展后重新连接；任务不会自动重发。`));
+    // close follows stdio draining; exit can arrive before the useful Node error.
+    child.once('close', (code, signal) => {
+      this.stderrTail = '';
+      if (!this.closing) fail(new Error(this.nodeMissing
+        ? 'Pi 启动失败：Obsidian 的启动环境找不到 Node.js。请确认终端 node --version 可运行，并配置登录 shell 的 PATH；也可完全退出 Obsidian 后从终端启动。'
+        : `Pi 已退出（${signal ?? code ?? '未知'}）。请检查 Node.js/PATH、Pi 登录、模型和扩展后重新连接；任务不会自动重发。`));
       this.rejectAll(new Error('Pi 连接已关闭。'));
     });
     child.stdin!.on('error', () => fail(new Error('Pi 输入连接已中断。')));
-    // Consume diagnostics without logging credentials or complete note contents.
-    child.stderr!.on('data', () => {});
+    // Keep only a bounded tail to classify known startup errors; never expose raw
+    // stderr, which can contain credentials or private extension output.
+    child.stderr!.on('data', (data: Buffer) => {
+      const text = this.stderrTail + data.toString('utf8');
+      this.nodeMissing ||= /\bnode(?:js)?['"]?\s*:\s*(?:no such file or directory|not found|command not found)/i.test(text);
+      this.stderrTail = text.slice(-128);
+    });
     readJsonl(child.stdout!, (record) => this.receive(record), fail);
     const control = child.stdio[3] as Readable & Writable;
     this.control = control;

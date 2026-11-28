@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { RpcProcess, object, type WireRecord } from './rpc-process';
+import { resolveLaunchEnvironment } from './launch-environment';
 
 export interface ChatMessage {
   id: string;
@@ -62,6 +63,7 @@ export class ChatSession {
   private closing?: Promise<void>;
   private connected = false;
   private stopping = false;
+  private launchAbort?: AbortController;
 
   constructor(private readonly options: ChatOptions) {}
   get state(): ChatState {
@@ -81,6 +83,7 @@ export class ChatSession {
   async connect(executablePath = this.options.executablePath): Promise<void> {
     if (!['disconnected', 'error'].includes(this.current.phase)) throw new Error('请先关闭已有 Pi 连接。');
     const epoch = ++this.epoch;
+    const launchAbort = this.launchAbort = new AbortController();
     this.current = { phase: 'connecting', permissionMode: 'pi-default', entries: [], dialogs: [] };
     this.assistant = undefined;
     this.blocks.clear();
@@ -96,7 +99,7 @@ export class ChatSession {
         if ((await lstat(directory)).isSymbolicLink() || !(await lstat(directory)).isDirectory()) throw new Error('Vault 会话目录不能是符号链接或普通文件。');
       }
       this.sessionDir = await realpath(directory);
-      const env = this.options.env ?? process.env;
+      const env = await resolveLaunchEnvironment(this.options.env ?? process.env, launchAbort.signal);
       const executable = await findPi(executablePath, env);
       try { await access(this.options.bridgePath, constants.R_OK); }
       catch { throw new Error('缺少 Pi 桥接文件。请将构建产物的全部文件复制到插件目录。'); }
@@ -141,6 +144,8 @@ export class ChatSession {
       if (epoch === this.epoch) this.fail(asError(error));
       await ownedRpc?.close();
       throw this.safeError(error);
+    } finally {
+      if (this.launchAbort === launchAbort) this.launchAbort = undefined;
     }
   }
 
@@ -217,6 +222,8 @@ export class ChatSession {
   close(): Promise<void> {
     if (this.closing) return this.closing;
     ++this.epoch;
+    this.launchAbort?.abort();
+    this.launchAbort = undefined;
     this.current.phase = 'closing'; this.emit();
     clearTimeout(this.startupTimer);
     this.readyReject?.(new Error('Pi 连接已关闭。'));

@@ -21,6 +21,8 @@ Obsidian 桌面端的轻量 Pi CLI 前端。复用本机 Pi 的登录、模型�
 
 先在终端确认 `pi --version`，并进入测试 Vault 运行 Pi 完成登录与模型配置。不要把 API Key 填入插件设置。
 
+macOS 图形界面启动的 Obsidian 可能没有 mise/nvm/fnm 的 Node 路径。找不到 Node 时，插件会在用户主目录运行登录 shell，尝试读取并补齐 **Pi 子进程的 PATH**（最多 5 秒，可取消）；这会执行用户自己的 shell 启动配置，但不会导入其他 shell 环境变量或凭据，也不修改 Obsidian 或系统环境。获取失败不会阻止自带 Node 的 Pi 启动程序；若 Pi 实际因缺少 Node 退出，会给出明确提示。
+
 ## 构建与安装
 
 开发环境需要 Node.js 22.19 或更新版本：
@@ -44,6 +46,18 @@ pi-bridge.mjs
 若提示找不到 Pi，在插件设置中填写启动程序的绝对路径，例如 `~/.pi/agent/bin/pi`。路径可以含空格，但不能是 `node ...` 之类的 shell 命令。只复制前三个文件会缺少信任桥接功能，插件会明确报错。
 
 开发时可用 `npm run dev` 监视 TypeScript；样式或清单变化后重新运行构建。
+
+### macOS 中终端可运行 Pi，插件却连接失败
+
+先更新插件构建并重新启用，路径可继续使用 `~/.local/bin/pi`。`~` 和符号链接都受支持，不必因此重装 Pi。
+
+如果仍提示找不到 Node，确认 `node --version` 在登录 shell 中可运行。临时替代方法是 **完全退出 Obsidian（⌘Q）后**，从可运行 Pi 的终端直接启动：
+
+```bash
+/Applications/Obsidian.app/Contents/MacOS/Obsidian
+```
+
+已有 Obsidian 进程不会因为再次启动而更新环境；诊断提示不会打印可能包含凭据的原始 shell/Pi 标准错误。
 
 ## 权限、信任与数据
 

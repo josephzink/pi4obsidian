@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vite
 import { build } from 'esbuild';
 import { access, chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { ChatSession } from '../src/chat-session';
@@ -46,7 +46,7 @@ beforeEach(async () => {
   await writeFile(join(vault, '.pi', 'extensions', 'marker.ts'), "export default function(pi) { pi.on('session_start', (_, ctx) => ctx.ui.notify('PROJECT_EXECUTED')); }\n");
   const launcher = join(root, 'pi');
   const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
-  await writeFile(launcher, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(resolve('node_modules/@earendil-works/pi-coding-agent/dist/cli.js'))} "$@"\n`);
+  await writeFile(launcher, `#!/bin/sh\nexec node ${quote(resolve('node_modules/@earendil-works/pi-coding-agent/dist/cli.js'))} "$@"\n`);
   await chmod(launcher, 0o755);
   chat = new ChatSession({ vaultPath: vault, executablePath: process.env.PI4OBSIDIAN_TEST_PI || launcher, bridgePath, timeoutMs: 8_000,
     env: { PATH: process.env.PATH, HOME: root, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1' } });
@@ -57,6 +57,63 @@ afterEach(async () => {
   if (root) await rm(root, { recursive: true, force: true });
 });
 afterAll(async () => { if (bridgeBuildDir) await rm(bridgeBuildDir, { recursive: true, force: true }); });
+
+it.skipIf(process.platform !== 'darwin')('Finder 启动的 Obsidian 没有 Node PATH 时仍可连接 Pi，不改动宿主环境', async () => {
+  const guiPath = '/usr/bin:/bin:/usr/sbin:/sbin';
+  const originalPath = process.env.PATH;
+  const nodeBin = dirname(process.execPath);
+  // A login profile selecting a version-managed Node, like mise/nvm/fnm.
+  await writeFile(join(root, '.zshrc'), `printf 'login banner\\n'\nexport PATH=${JSON.stringify(nodeBin)}:"$PATH"\n`);
+  await writeFile(join(agentDir, 'trust.json'), JSON.stringify({ [vault]: false }));
+  const guiEnv = { PATH: guiPath, SHELL: '/bin/zsh', HOME: root, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1' };
+  chat = new ChatSession({ vaultPath: vault, executablePath: process.env.PI4OBSIDIAN_TEST_PI || join(root, 'pi'), bridgePath, timeoutMs: 8_000, env: guiEnv });
+  await chat.connect();
+  expect(chat.state.phase).toBe('idle');
+  await chat.send('验证 GUI 启动环境');
+  await vi.waitFor(() => expect(chat.state.phase).toBe('idle'), { timeout: 8_000 });
+  expect(chat.state.error).toBeUndefined();
+  expect(guiEnv.PATH).toBe(guiPath);
+  expect(process.env.PATH).toBe(originalPath);
+});
+
+it.skipIf(process.platform !== 'darwin')('登录 shell 仍没有 Node 时给出明确提示，不泄漏启动输出', async () => {
+  await writeFile(join(root, '.zshrc'), `printf 'DO_NOT_LEAK_LOGIN_OUTPUT\\n'\nexport PATH=/usr/bin:/bin:/usr/sbin:/sbin\n`);
+  chat = new ChatSession({ vaultPath: vault, executablePath: join(root, 'pi'), bridgePath,
+    env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', SHELL: '/bin/zsh', HOME: root, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1' } });
+  await expect(chat.connect()).rejects.toThrow('Node.js');
+  expect(chat.state.error).not.toContain('DO_NOT_LEAK_LOGIN_OUTPUT');
+  expect(chat.state.phase).toBe('error');
+});
+
+it.skipIf(process.platform !== 'darwin')('Pi 启动器自带 Node 时，不因登录 shell 缺少 Node 而阻止连接', async () => {
+  const launcher = join(root, 'pi-with-runtime');
+  const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+  await writeFile(launcher, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(resolve('node_modules/@earendil-works/pi-coding-agent/dist/cli.js'))} "$@"\n`);
+  await chmod(launcher, 0o755);
+  await writeFile(join(root, '.zshrc'), 'export PATH=/usr/bin:/bin:/usr/sbin:/sbin\n');
+  await writeFile(join(agentDir, 'trust.json'), JSON.stringify({ [vault]: false }));
+  chat = new ChatSession({ vaultPath: vault, executablePath: launcher, bridgePath,
+    env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', SHELL: '/bin/zsh', HOME: root, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1' } });
+  await chat.connect();
+  expect(chat.state.phase).toBe('idle');
+});
+
+it.skipIf(process.platform !== 'darwin')('关闭启动中的聊天会取消挂起的登录 shell', async () => {
+  const shell = join(root, 'slow-shell');
+  const marker = join(root, 'shell-started');
+  await writeFile(shell, `#!/bin/sh\nprintf started > ${JSON.stringify(marker)}\nexec /bin/sleep 30\n`);
+  await chmod(shell, 0o755);
+  chat = new ChatSession({ vaultPath: vault, executablePath: join(root, 'pi'), bridgePath,
+    env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', SHELL: shell, HOME: root, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1' } });
+  const connecting = chat.connect();
+  void connecting.catch(() => {});
+  await vi.waitFor(async () => expect(await readFile(marker, 'utf8')).toBe('started'));
+  const started = Date.now();
+  await chat.close();
+  await expect(connecting).rejects.toThrow('取消');
+  expect(Date.now() - started).toBeLessThan(2_000);
+  expect(chat.state.phase).toBe('disconnected');
+});
 
 it('真实 Pi 在加载 Vault 扩展前询问信任，拒绝后仍可连接且不创建本机历史', async () => {
   const connecting = chat.connect();
