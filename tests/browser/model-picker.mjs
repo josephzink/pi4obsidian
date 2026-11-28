@@ -39,6 +39,10 @@ input[type=range] { width: 130px; height: 18px; margin: 5px; }
 input[type=range]::-webkit-slider-runnable-track { height: 5px; background: red; }
 input[type=range]::-webkit-slider-thumb { width: 24px; height: 24px; }
 .pi4obsidian-chat.browser-fixture { position: absolute; left: 32px; top: 24px; height: 650px; background: var(--background-primary); }
+.model-settings-fixture { position: absolute; left: 500px; top: 24px; width: 468px; padding: 16px; background: var(--background-primary); }
+/* Representative host overrides, like a theme that right-aligns selects. */
+.model-settings-fixture select { text-align: right; padding: 9px 30px; border: 0; box-shadow: 0 1px 2px #0005; }
+.model-settings-fixture input[type=search] { font-size: 12px; border-radius: 2px; }
 `;
 const html = `<!doctype html><meta charset="utf-8"><style>${theme}\n${css}</style><body><script>${bundle.outputFiles[0].text}</script>`;
 const server = createServer((request, response) => {
@@ -105,6 +109,16 @@ try {
   const results = [];
   for (const mode of ['dark', 'light']) {
     await evaluate(`pickerFixture.reset(${JSON.stringify(mode)}); pickerFixture.name('Mini')`);
+    const settings = await evaluate(`Array.from(document.querySelectorAll('.pi-model-setting-control'), (el) => {
+      const { x, width, height } = el.getBoundingClientRect();
+      const css = getComputedStyle(el);
+      return { x, width, height, border: css.border, radius: css.borderRadius, font: css.fontSize, align: css.textAlign, inset: css.paddingLeft, background: css.backgroundColor, shadow: css.boxShadow };
+    })`);
+    assert.equal(settings.length, 3);
+    assert.deepEqual(settings[0], settings[2], 'default model and search should have the same size and styling');
+    assert.deepEqual(settings[1], settings[2], 'default effort and search should have the same size and styling');
+    assert.equal(settings[0].align, 'start');
+    assert.match(settings[0].border, /^1px solid /);
     const measure = () => evaluate(`(() => { const anchor = document.querySelector('.pi-chat-model-trigger').getBoundingClientRect(); const actions = document.querySelector('.pi-chat-actions').getBoundingClientRect(); const send = document.querySelector('.pi-chat-actions > button:last-child').getBoundingClientRect(); return { width: anchor.width, right: anchor.right, sendRight: send.right, available: actions.width }; })()`);
     const short = await measure();
     assert(short.width < short.available / 2, 'short model trigger must fit content, not fill the row');

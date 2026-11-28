@@ -452,7 +452,7 @@ export class ChatSession {
       throw new Error('无法确认插件默认模型，未应用默认 effort。');
     }
     if (!this.current.models.levels.includes(level)) {
-      throw new Error('Pi 未确认默认模型支持此 effort，请在插件设置中重新选择或改为跟随 Pi。');
+      throw new Error('Pi 未确认默认模型支持此 effort，请在插件设置中重新选择或清除默认档位。');
     }
     if (state.thinkingLevel === level) {
       this.current.models.thinkingLevel = level;
@@ -470,7 +470,7 @@ export class ChatSession {
     }
     const confirmed = await this.queryModelSettings(rpc, epoch);
     if (modelKey(this.current.models.current) !== target || this.current.models.thinkingLevel !== level) {
-      throw new Error('Pi 未应用插件默认 effort，已断开；请检查插件设置或改为跟随 Pi。');
+      throw new Error('Pi 未应用插件默认 effort，已断开；请在插件设置中检查或清除默认档位。');
     }
     return confirmed;
   }

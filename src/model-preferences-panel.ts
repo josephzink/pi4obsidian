@@ -2,6 +2,7 @@ import type { ChatSession, ChatState } from './chat-session';
 import { modelKey, type ChatModel } from './model-settings';
 import { groupModels, PluginPreferences, visibleModels, type VisibleModels } from './plugin-preferences';
 
+type ModelSession = Pick<ChatSession, 'subscribe' | 'modelLevels' | 'refreshModels'>;
 let nextPanelId = 0;
 
 /** Plugin model range/default; never starts a process or edits Pi configuration. */
@@ -11,6 +12,7 @@ export class ModelPreferencesPanel {
   private defaultSelect: HTMLSelectElement;
   private effortSelect: HTMLSelectElement;
   private effortHint: HTMLElement;
+  private clearEffort: HTMLButtonElement;
   private defaultKey = '';
   private effortKey = '';
   private groupQuery = '';
@@ -23,7 +25,7 @@ export class ModelPreferencesPanel {
   private refresh: HTMLButtonElement;
   private catalog: ChatModel[] = [];
   private state?: ChatState;
-  private chat?: ChatSession;
+  private chat?: ModelSession;
   private unsubscribeChat?: () => void;
   private cleanup: (() => void)[] = [];
   private key = '';
@@ -31,7 +33,7 @@ export class ModelPreferencesPanel {
   private saving = 0;
 
   constructor(host: HTMLElement, private readonly preferences: PluginPreferences, options: {
-    session: () => ChatSession | undefined;
+    session: () => ModelSession | undefined;
     subscribeSession: (listener: () => void) => () => void;
     openChat: () => Promise<void>;
   }) {
@@ -39,18 +41,22 @@ export class ModelPreferencesPanel {
     this.root = host.createDiv({ cls: 'pi-model-preferences' });
     this.root.createEl('h3', { text: '模型配置' });
     this.root.createEl('p', { text: '勾选本插件可用的模型范围，并从中选择默认模型。连接/新建会话时应用，不修改 Pi 全局默认、供应商、登录或密钥配置。调整范围不会打断正在运行的任务；范围外模型不能发送下一条任务。' });
-    this.root.createEl('label', { text: '默认模型', attr: { for: `${id}-default` } });
-    this.defaultSelect = this.root.createEl('select', { cls: 'pi-model-default', attr: { id: `${id}-default` } });
+    this.defaultSelect = this.createSelect('默认模型', `${id}-default`);
     this.defaultSelect.onchange = () => this.persist(() => preferences.setDefaultModel(this.defaultSelect.value || null));
-    this.root.createEl('label', { text: '默认 effort', attr: { for: `${id}-effort` } });
-    this.effortSelect = this.root.createEl('select', { cls: 'pi-model-default', attr: { id: `${id}-effort`, 'aria-describedby': `${id}-effort-hint` } });
-    this.effortSelect.onchange = () => this.persist(() => preferences.setDefaultEffort(this.effortSelect.value || null));
-    this.effortHint = this.root.createEl('p', { cls: 'pi-model-preference-status', attr: { id: `${id}-effort-hint` } });
+    this.effortSelect = this.createSelect('默认 effort', `${id}-effort`);
+    this.effortSelect.setAttribute('aria-describedby', `${id}-effort-hint`);
+    this.effortSelect.onchange = () => this.persist(() => preferences.setDefaultEffort(this.effortSelect.value));
+    const effortHelp = this.root.createDiv({ cls: 'pi-model-effort-help' });
+    this.effortHint = effortHelp.createSpan({ attr: { id: `${id}-effort-hint` } });
+    this.clearEffort = effortHelp.createEl('button', { text: '清除默认档位', attr: { type: 'button' } });
+    this.clearEffort.onclick = () => {
+      this.persist(() => preferences.setDefaultEffort(null));
+      (this.effortSelect.disabled ? this.defaultSelect : this.effortSelect).focus();
+    };
     this.root.createEl('p', { cls: 'pi-model-preference-status', text: '默认值仅用于下次连接或新建会话，不覆盖历史。自动模型优先保留范围内的 Pi 当前模型，否则选范围内首个可用模型。指定的默认模型或 effort 不可用时会报错，不回退；取消勾选默认模型会恢复自动并清除默认 effort。' });
-    this.status = this.root.createDiv({ cls: 'pi-model-preference-status', attr: { role: 'status' } });
-    this.errors = this.root.createDiv({ cls: 'pi-chat-error', attr: { role: 'alert' } });
-    this.root.createEl('label', { text: '搜索模型', attr: { for: id } });
-    this.search = this.root.createEl('input', { cls: 'pi-model-search', attr: { id, type: 'search', placeholder: '搜索模型名称、ID 或 provider…' } });
+    const searchField = this.root.createDiv({ cls: 'pi-model-setting-field' });
+    searchField.createEl('label', { text: '搜索模型', attr: { for: id } });
+    this.search = searchField.createEl('input', { cls: 'pi-model-search pi-model-setting-control', attr: { id, type: 'search', placeholder: '搜索模型名称、ID 或 provider…' } });
     this.search.oninput = () => this.render();
     const actions = this.root.createDiv({ cls: 'pi-model-preference-actions' });
     this.refresh = actions.createEl('button', { text: '刷新可用模型', attr: { type: 'button' } });
@@ -61,11 +67,20 @@ export class ModelPreferencesPanel {
     actions.createEl('button', { text: '打开 Pi 聊天', attr: { type: 'button' } }).onclick = () => { void options.openChat().catch((error: unknown) => this.showError(error)); };
     actions.createEl('button', { text: '选择全部模型', attr: { type: 'button' } }).onclick = () => this.save(null);
     actions.createEl('button', { text: '清空选择', attr: { type: 'button' } }).onclick = () => this.save([]);
+    this.status = this.root.createDiv({ cls: 'pi-model-preference-status', attr: { role: 'status' } });
+    this.errors = this.root.createDiv({ cls: 'pi-chat-error', attr: { role: 'alert' } });
     this.summary = this.root.createDiv({ cls: 'pi-model-preference-summary', attr: { role: 'status' } });
     this.list = this.root.createDiv({ cls: 'pi-model-preference-list' });
     this.cleanup.push(preferences.subscribe(() => this.render()));
     this.cleanup.push(options.subscribeSession(() => this.bind(options.session())));
     this.bind(options.session());
+  }
+
+  private createSelect(label: string, id: string): HTMLSelectElement {
+    const field = this.root.createDiv({ cls: 'pi-model-setting-field' });
+    field.createEl('label', { text: label, attr: { for: id } });
+    return field.createDiv({ cls: 'pi-model-setting-select' })
+      .createEl('select', { cls: 'pi-model-default pi-model-setting-control', attr: { id } });
   }
 
   destroy(): void {
@@ -76,7 +91,7 @@ export class ModelPreferencesPanel {
     this.root.remove();
   }
 
-  private bind(chat: ChatSession | undefined): void {
+  private bind(chat: ModelSession | undefined): void {
     this.unsubscribeChat?.();
     this.chat = chat;
     this.state = undefined;
@@ -157,7 +172,13 @@ export class ModelPreferencesPanel {
     }
     for (const [provider, items] of groupModels(models)) {
       const group = this.defaultSelect.createEl('optgroup', { attr: { label: provider } });
-      for (const model of items) group.createEl('option', { text: `${model.name} · ${model.id}`, attr: { value: modelKey(model) } });
+      const seen = new Set<string>();
+      const duplicates = new Set<string>();
+      for (const { name } of items) {
+        if (seen.has(name)) duplicates.add(name);
+        seen.add(name);
+      }
+      for (const model of items) group.createEl('option', { text: duplicates.has(model.name) ? model.id : model.name, attr: { value: modelKey(model) } });
     }
     this.defaultSelect.value = current ?? '';
     this.defaultSelect.disabled = !models.length && !current;
@@ -171,7 +192,8 @@ export class ModelPreferencesPanel {
     if (key === this.effortKey) return;
     this.effortKey = key;
     this.effortSelect.empty();
-    this.effortSelect.createEl('option', { text: '跟随 Pi', attr: { value: '' } });
+    if (!current) this.effortSelect.createEl('option', { text: '选择档位', attr: { value: '', disabled: '', hidden: '' } });
+    this.clearEffort.hidden = !current;
     if (current && !levels.includes(current)) {
       this.effortSelect.createEl('option', { text: `暂未确认：${current}`, attr: { value: current, disabled: '' } });
     }
@@ -180,7 +202,7 @@ export class ModelPreferencesPanel {
     this.effortSelect.disabled = !levels.length && !current;
     this.effortHint.textContent = !model ? '先选择一个具体的默认模型，才能指定 effort。'
       : !levels.length ? '此模型的档位尚未由 Pi 确认。请在聊天中切换到该模型，或使用它连接一次，再返回此处。'
-        : '档位来自 Pi 对该模型的最近一次报告。更换默认模型时，effort 恢复为跟随 Pi。';
+        : '仅显示此模型支持的档位。更换默认模型会清除已选档位。';
   }
 
   private save(keys: VisibleModels): void { this.persist(() => this.preferences.setVisibleModels(keys)); }

@@ -51,7 +51,17 @@
 .pi-effort-value-size > span { grid-area: 1 / 1; }
 .pi-effort-value { display: block; min-width: 0; margin: 0; padding: 0; overflow: hidden; text-overflow: ellipsis; }
 .pi-effort-value[data-preview=true] { color: var(--interactive-accent); }
-.pi-model-search, .pi-model-default { display: block; width: 100%; max-width: 100%; margin: 6px 0 12px; }
+.pi-model-setting-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin-block: 12px; }
+.pi-model-setting-field > label { font-weight: var(--font-medium, 500); }
+.pi-model-setting-select { position: relative; }
+.pi-model-setting-select::after { content: ''; position: absolute; inset-inline-end: 13px; top: 50%; width: 6px; height: 6px; border: solid var(--text-muted); border-width: 0 1.5px 1.5px 0; transform: translateY(-70%) rotate(45deg); pointer-events: none; }
+.pi-model-preferences :is(select, input[type=search]).pi-model-setting-control { display: block; box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; height: var(--input-height, 32px); margin: 0; padding: 0 10px; border: 1px solid var(--background-modifier-border); border-radius: var(--input-radius, 6px); background: var(--background-modifier-form-field, var(--background-primary)); color: var(--text-normal); font: inherit; text-align: start; box-shadow: none; }
+.pi-model-preferences select.pi-model-setting-control { appearance: none; padding-inline-end: 32px; text-align-last: start; text-overflow: ellipsis; }
+.pi-model-preferences :is(select, input[type=search]).pi-model-setting-control:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 1px; }
+.pi-model-preferences select.pi-model-setting-control:disabled { opacity: .65; }
+.pi-model-effort-help { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; color: var(--text-muted); font-size: var(--font-smallest); }
+.pi-model-effort-help > button { height: auto; padding: 0; border: 0; background: none; box-shadow: none; color: var(--text-accent); font: inherit; text-decoration: underline; }
+.pi-model-effort-help > button[hidden] { display: none; }
 .pi-model-preference-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .pi-model-preference-status, .pi-model-preference-summary { margin-top: 10px; color: var(--text-muted); font-size: var(--font-smallest); }
 .pi-model-preference-list { max-height: 420px; overflow-y: auto; margin-top: 10px; }

@@ -1,4 +1,7 @@
 import { ModelPicker } from '../../src/model-picker';
+import { ModelPreferencesPanel } from '../../src/model-preferences-panel';
+import { PluginPreferences } from '../../src/plugin-preferences';
+import { modelKey } from '../../src/model-settings';
 import type { ChatState } from '../../src/chat-session';
 import { installDomHelpers } from '../fixtures/obsidian-ui';
 
@@ -24,6 +27,18 @@ function initial(): ChatState {
   };
 }
 let state = initial();
+const settings = document.body.createDiv({ cls: 'model-settings-fixture' });
+const defaultModel = modelKey(state.models.current);
+const preferences = new PluginPreferences({ defaultModel, defaultEffort: 'max' }, async () => {});
+new ModelPreferencesPanel(settings, preferences, {
+  session: () => ({
+    subscribe: (listener) => { listener(initial()); return () => {}; },
+    modelLevels: (key) => key === defaultModel ? levels : [],
+    refreshModels: async () => {},
+  }),
+  subscribeSession: () => () => {},
+  openChat: async () => {},
+});
 const calls: string[] = [];
 const events: { type: string; value: string }[] = [];
 for (const type of ['pointerdown', 'pointerup', 'input', 'change']) document.addEventListener(type, (event) => {

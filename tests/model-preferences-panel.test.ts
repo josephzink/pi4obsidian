@@ -149,7 +149,9 @@ it('默认模型仅列勾选项，搜索不改变默认选择，保存重载保�
   await chat.connect();
   await preferences.setVisibleModels([key('fixture', 'reasoning'), key('other', 'offline')]);
   const select = host.querySelector<HTMLSelectElement>('.pi-model-default')!;
-  expect(Array.from(select.options).map((option) => option.value)).toEqual(['', key('fixture', 'reasoning'), key('other', 'offline')]);
+  expect(Array.from(select.options, (option) => [option.value, option.text])).toEqual([
+    ['', '自动（仅在所选范围内）'], [key('fixture', 'reasoning'), '思考模型'], [key('other', 'offline'), '同名模型'],
+  ]);
   select.value = key('other', 'offline');
   select.dispatchEvent(new Event('change', { bubbles: true }));
   await vi.waitFor(async () => expect(JSON.parse(await readFile(join(vault, 'data.json'), 'utf8')).defaultModel).toBe(key('other', 'offline')));
@@ -205,17 +207,26 @@ it('默认 effort 使用具体默认模型的 Pi 档位，保存后不改活动�
   await chat.setModel('fixture', 'reasoning');
   await chat.setModel('other', 'offline');
   expect(options()).toEqual(['', 'off', 'low', 'high', 'pi-custom-level']);
+  expect(effort().options[0]).toMatchObject({ text: '选择档位', hidden: true, disabled: true });
+  expect(button('清除默认档位').hidden).toBe(true);
   effort().value = 'pi-custom-level';
   effort().dispatchEvent(new Event('change', { bubbles: true }));
   await vi.waitFor(async () => expect(JSON.parse(await readFile(join(vault, 'data.json'), 'utf8')).defaultEffort).toBe('pi-custom-level'));
   search('other');
   expect(effort().value).toBe('pi-custom-level');
+  expect(options()).toEqual(['off', 'low', 'high', 'pi-custom-level']);
   expect(chat.state.models.thinkingLevel).toBe('off');
   panel.destroy();
   preferences = new PluginPreferences(JSON.parse(await readFile(join(vault, 'data.json'), 'utf8')), async () => {});
   mount();
   expect(effort().value).toBe('pi-custom-level');
   await chat.newSession();
+  expect(chat.state.models.thinkingLevel).toBe('pi-custom-level');
+  expect(button('清除默认档位').hidden).toBe(false);
+  button('清除默认档位').click();
+  expect(preferences.defaultEffort).toBeUndefined();
+  expect(document.activeElement).toBe(effort());
+  expect(effort().value).toBe('');
   expect(chat.state.models.thinkingLevel).toBe('pi-custom-level');
   await preferences.setDefaultModel(key('other', 'offline'));
   expect(effort().value).toBe('');
