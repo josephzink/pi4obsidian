@@ -2,6 +2,7 @@ import { FileSystemAdapter, Notice, Plugin, PluginSettingTab, Setting, type App,
 import { EditorView } from '@codemirror/view';
 import { join, resolve } from 'node:path';
 import { ChatSession } from './chat-session';
+import { SessionTabs } from './session-tabs';
 import { ChatView, VIEW_TYPE } from './chat-view';
 import { obsidianContext } from './obsidian-context';
 import { PluginPreferences } from './plugin-preferences';
@@ -10,8 +11,10 @@ import { ModelPreferencesPanel } from './model-preferences-panel';
 export default class PiPlugin extends Plugin {
   preferences = new PluginPreferences(undefined, (data) => this.saveData(data));
   get piPath(): string { return this.preferences.piPath; }
-  get chatSession(): ChatSession | undefined { return this.chat; }
-  private chat?: ChatSession;
+  get chatSession(): ChatSession | undefined { return this.sessions?.active?.session; }
+  get sessionTabs(): SessionTabs | undefined { return this.sessions; }
+  private sessions?: SessionTabs;
+  private panelClosing?: Promise<void>;
   private sessionListeners = new Set<() => void>();
   private settingsTab?: PiSettingsTab;
   subscribeSession(listener: () => void): () => void { this.sessionListeners.add(listener); return () => this.sessionListeners.delete(listener); }
@@ -39,64 +42,61 @@ export default class PiPlugin extends Plugin {
     this.app.workspace.onLayoutReady(() => {
       if (this.unloaded || this.layoutReady) return;
       this.layoutReady = true;
-      // The connection belongs to the plugin, not to a revealed pane. A pending
-      // trust request stays in ChatState until the user enters the panel.
-      try { this.startSession(); }
+      // Connections belong to tabs, not to the revealed pane. Hidden trust
+      // requests stay pending until the user enters their tab.
+      try { this.ensureSessions().initialize(true); }
       catch { new Notice('无法启动 Pi：仅支持本地桌面 Vault，请检查插件安装。'); }
       void this.ensureChatLeaf().catch(() => { if (!this.unloaded) new Notice('未能创建 Pi 面板，请通过左侧入口重试。'); });
     });
   }
 
   private queueEditorSelection(): void {
-    if (this.unloaded || !this.views.size || this.selectionTimer) return;
-    // Coalesce drag-selection updates; no polling or background Vault reads.
+    if (this.unloaded || !this.views.size) return;
+    clearTimeout(this.selectionTimer);
+    // Capture the destination now: a delayed editor event must not cross tabs.
+    const chat = this.chatSession;
     this.selectionTimer = setTimeout(() => {
       this.selectionTimer = undefined;
-      if (this.views.size) this.chat?.syncEditorSelection();
+      if (this.views.size && this.chatSession === chat) chat?.syncEditorSelection();
     }, 80);
   }
 
-  private ensureSession(): ChatSession {
+  private ensureSessions(): SessionTabs {
     if (this.unloaded) throw new Error('Pi 插件已关闭。');
     if (!(this.app.vault.adapter instanceof FileSystemAdapter)) throw new Error('Pi 仅支持本地文件系统上的桌面 Vault。');
     const vaultPath = this.app.vault.adapter.getBasePath();
-    if (!this.chat) {
-      this.chat = new ChatSession({
+    if (!this.sessions) {
+      this.sessions = new SessionTabs(() => new ChatSession({
         vaultPath,
         bridgePath: resolve(vaultPath, this.manifest.dir ?? join(this.app.vault.configDir, 'plugins', this.manifest.id), 'pi-bridge.mjs'),
         contextSource: obsidianContext(this.app, vaultPath),
         modelPolicy: () => ({ visibleModels: this.preferences.visibleModels, defaultModel: this.preferences.defaultModel, defaultEffort: this.preferences.defaultEffort }),
+      }), () => this.piPath || undefined);
+      let previous: ChatSession | undefined;
+      this.sessions.subscribe(() => {
+        if (previous === this.chatSession) return;
+        previous = this.chatSession;
+        for (const listener of this.sessionListeners) listener();
       });
-      for (const listener of this.sessionListeners) listener();
     }
-    return this.chat;
+    return this.sessions;
   }
 
-  private startSession(): void {
-    const chat = this.ensureSession();
-    // connect() enters connecting synchronously. Mounting/opening the same pane
-    // cannot launch a second process; errors require the explicit retry button.
-    if (chat.state.phase === 'disconnected') void chat.connect(this.piPath || undefined).catch(() => {});
-  }
-
-  acquire(view: ChatView): ChatSession {
-    const chat = this.ensureSession();
+  acquire(view: ChatView): SessionTabs {
+    const sessions = this.ensureSessions();
     this.views.add(view);
-    if (this.layoutReady) this.startSession();
+    if (!this.panelClosing) sessions.initialize(this.layoutReady);
     this.queueEditorSelection();
-    return chat;
+    return sessions;
   }
 
   async release(view: ChatView): Promise<void> {
     this.views.delete(view);
-    if (this.views.size === 0 && this.chat) {
-      // Preserve an error across remounts: merely opening a failed pane must not
-      // retry the connection in the background.
-      const closed = ['error', 'disconnected'].includes(this.chat.state.phase) ? undefined : this.chat.close();
-      this.chat.clearContexts();
+    if (this.views.size === 0 && this.sessions) {
+      const closed = this.panelClosing ??= this.sessions.suspend();
       await closed;
-      // A new view may have opened while the last one was shutting down.
-      if (!this.unloaded && this.layoutReady && this.views.size) this.startSession();
+      if (this.panelClosing === closed) this.panelClosing = undefined;
+      if (!this.unloaded && this.layoutReady && this.views.size) this.sessions.initialize(true);
     }
   }
 
@@ -105,7 +105,7 @@ export default class PiPlugin extends Plugin {
     clearTimeout(this.selectionTimer);
     this.settingsTab?.hide();
     this.sessionListeners.clear();
-    void this.chat?.close();
+    void this.sessions?.dispose();
   }
 
   private ensureChatLeaf(): Promise<WorkspaceLeaf | null> {

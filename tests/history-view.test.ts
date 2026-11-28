@@ -10,9 +10,12 @@ import { ChatSession } from '../src/chat-session';
 import { installDomHelpers } from './fixtures/obsidian-ui';
 import { checkVaultDirectory, readVaultNote, type NoteSelection } from '../src/note-context';
 import { PluginPreferences } from '../src/plugin-preferences';
+import { tabsFor } from './fixtures/session-tabs';
+import type { SessionTabs } from '../src/session-tabs';
 
 let vault: string;
 let chat: ChatSession;
+let tabs: SessionTabs;
 let view: ChatView;
 let root: HTMLElement;
 let active: NoteSelection | undefined;
@@ -23,18 +26,20 @@ beforeEach(async () => {
   const fixture = resolve('tests/fixtures/fake-pi.mjs');
   active = undefined;
   holdNote = undefined;
-  chat = new ChatSession({ vaultPath: vault, bridgePath: fixture, executablePath: fixture, env: { PATH: process.env.PATH, HOME: vault }, contextSource: {
+  const create = () => new ChatSession({ vaultPath: vault, bridgePath: fixture, executablePath: fixture, env: { PATH: process.env.PATH, HOME: vault }, contextSource: {
     listNotes: () => ['资料/PI 测试文章.md'], listDirectories: () => ['资料'], activeNote: () => active,
     readNote: (path, kind) => holdNote ?? readVaultNote(vault, path, kind),
     checkDirectory: (path) => checkVaultDirectory(vault, path),
   } });
-  const plugin = { acquire: () => chat, release: () => chat.close(), preferences: new PluginPreferences(undefined, async () => {}) } as unknown as PiPlugin;
+  chat = create();
+  tabs = tabsFor(chat, create);
+  const plugin = { acquire: () => tabs, release: () => tabs.dispose(), preferences: new PluginPreferences(undefined, async () => {}) } as unknown as PiPlugin;
   view = new ChatView({ app: {} } as unknown as WorkspaceLeaf, plugin);
   await view.onOpen();
   root = view.contentEl;
 });
 afterEach(async () => { await view?.onClose(); await rm(vault, { recursive: true, force: true }); document.body.replaceChildren(); });
-function button(text: string): HTMLButtonElement { return Array.from(root.querySelectorAll('button')).find((item) => item.textContent === text)!; }
+function button(text: string): HTMLButtonElement { return Array.from(root.querySelectorAll('button')).find((item) => item.textContent === text || item.getAttribute('aria-label') === text)!; }
 async function historyFile(): Promise<string> {
   const dir = join(vault, '.pi4obsidian', 'sessions');
   await mkdir(dir, { recursive: true });
@@ -70,8 +75,10 @@ it('会话列表有空态和坏记录提示；点击恢复显示历史，之后�
   expect(root.querySelector('.pi-chat-log')?.textContent).toContain('历史');
   expect(chat.state.entries.every((item) => item.historical)).toBe(true);
   button('新建会话').click();
-  await vi.waitFor(() => expect(chat.state.phase).toBe('idle'));
-  expect(chat.state.sessionFile).not.toBe(file);
+  const next = tabs.active!.session;
+  await vi.waitFor(() => expect(next.state.phase).toBe('idle'));
+  expect(next.state.sessionFile).not.toBe(file);
+  expect(chat.state.sessionFile).toBe(file);
   await vi.waitFor(() => expect(root.querySelector('.pi-chat-log')?.textContent).toBe(''));
 });
 
@@ -145,7 +152,7 @@ it('运行中禁用新建和恢复，用户点击停止后才重新开放切换'
   input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }));
   expect(chat.state.phase).toBe('running');
   expect(chat.state.entries.filter((entry) => entry.role === 'user')).toHaveLength(1);
-  expect(button('新建会话').disabled).toBe(true);
+  expect(button('新建会话').disabled).toBe(false);
   expect(root.querySelector<HTMLButtonElement>('.pi-chat-history-open')?.disabled).toBe(true);
   expect(root.querySelector('.pi-chat-history-status')?.textContent).toContain('先停止');
   action.click();
@@ -262,4 +269,48 @@ it('审批界面将完整参数当文本展示，聚焦取消按钮，Esc 发出
   expect(chat.state.dialogs).toEqual([]);
   expect(root.querySelector('.pi-chat-dialog')).toBeNull();
   expect(chat.state.entries).toEqual(expect.arrayContaining([expect.objectContaining({ text: 'permission:false' })]));
+});
+
+it('准备附件失败即使已切到另一标签，也只恢复原标签草稿与错误', async () => {
+  await chat.connect();
+  let rejectNote!: (error: Error) => void;
+  holdNote = new Promise((_resolve, reject) => { rejectNote = reject; });
+  chat.addContextPath('资料/PI 测试文章.md');
+  const input = root.querySelector<HTMLTextAreaElement>('.pi-chat-composer textarea')!;
+  input.value = '甲的原始任务'; input.dispatchEvent(new Event('input', { bubbles: true }));
+  button('发送').click();
+  expect(chat.state.phase).toBe('preparing');
+  button('新建会话').click();
+  const b = tabs.active!.session;
+  await vi.waitFor(() => expect(b.state.phase).toBe('idle'));
+  input.value = '乙的新草稿'; input.dispatchEvent(new Event('input', { bubbles: true }));
+  rejectNote(new Error('fixture read failure'));
+  await vi.waitFor(() => expect(tabs.tabs[0]!.draft).toBe('甲的原始任务'));
+  expect(input.value).toBe('乙的新草稿');
+  expect(root.querySelector('[role=alert]')?.textContent).toBe('');
+  expect(b.state.entries).toEqual([]);
+  root.querySelector<HTMLButtonElement>('[role=tab]')!.click();
+  expect(input.value).toBe('甲的原始任务');
+  expect(root.querySelector('[role=alert]')?.textContent).toContain('无法读取');
+  expect(chat.state.contexts).toHaveLength(1);
+  expect(chat.state.entries).toEqual([]);
+});
+
+it('并行切片的历史恢复保留唯一写入者约束：拒绝另一标签持有的历史，关闭后才可恢复', async () => {
+  const file = await historyFile();
+  const before = await readFile(file, 'utf8');
+  const a = tabs.active!;
+  await tabs.restore(a.id, file);
+  button('新建会话').click();
+  const b = tabs.active!;
+  await vi.waitFor(() => expect(b.session.state.phase).toBe('idle'));
+  const original = b.session.state.sessionFile;
+  await expect(tabs.restore(b.id, file)).rejects.toThrow('另一个标签');
+  expect(b.session.state.sessionFile).toBe(original);
+  expect(a.session.state.sessionFile).toBe(file);
+  expect(await readFile(file, 'utf8')).toBe(before);
+  await tabs.close(a.id);
+  await tabs.restore(b.id, file);
+  expect(b.session.state.sessionFile).toBe(file);
+  expect(await readFile(file, 'utf8')).toBe(before);
 });

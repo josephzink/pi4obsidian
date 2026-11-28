@@ -2,6 +2,22 @@
 .pi-chat-header, .pi-chat-actions { display: flex; align-items: center; gap: 8px; }
 .pi-chat-header > span { flex: 1; color: var(--text-muted); }
 .pi-chat-header > button[hidden] { display: none; }
+.pi-chat-tabs { display: flex; align-items: center; gap: 4px; min-height: 36px; overflow-x: auto; flex-shrink: 0; }
+.pi-chat-tab-list { display: flex; align-items: center; gap: 4px; }
+.pi-chat-tab { display: flex; align-items: center; flex: 0 0 auto; border: 1px solid transparent; border-radius: 6px; }
+.pi-chat-tab:has([aria-selected=true]) { border-color: var(--interactive-accent); }
+.pi-chat-tabs :is(.pi-chat-tab-select, .pi-chat-tab-close, .pi-chat-new-tab) { height: auto; padding: 5px 7px; border: 0; box-shadow: none; background: transparent; }
+.pi-chat-tabs :is(.pi-chat-tab-select, .pi-chat-tab-close, .pi-chat-new-tab):hover { background: transparent; color: var(--text-accent); }
+.pi-chat-tab-select { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 72px; max-width: 180px; text-align: left; }
+.pi-chat-tab-title { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.pi-chat-tab-status { color: var(--text-muted); font-size: 10px; }
+.pi-chat-tab[data-attention=true] .pi-chat-tab-status { color: var(--text-warning); font-weight: 600; }
+.pi-chat-new-tab { flex-shrink: 0; font-size: 20px; }
+.pi-chat-empty { padding: 16px 0; color: var(--text-muted); }
+.pi-chat-close-confirm { padding: 8px; border: 1px solid var(--background-modifier-border); border-radius: 6px; font-size: 12px; }
+.pi-chat-close-confirm button { margin-inline-end: 8px; }
+.pi-chat-close-area:empty { display: none; }
+.pi4obsidian-chat :is(.pi-chat-empty, .pi-chat-log, .pi-chat-dialogs, .pi-chat-composer)[hidden] { display: none; }
 .pi-chat-session-controls { display: flex; align-items: center; gap: 6px; }
 .pi-chat-session-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: var(--font-smallest); }
 .pi-chat-history { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; padding: 8px; border: 1px solid var(--background-modifier-border); border-radius: 8px; }

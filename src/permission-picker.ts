@@ -24,6 +24,7 @@ export class PermissionPicker {
     if (this.trigger.disabled) this.popup.hide();
   }
 
+  hide(): void { this.popup.hide(); }
   destroy(): void { this.popup.destroy(); }
 
   private show(): void {

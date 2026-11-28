@@ -7,6 +7,7 @@ import { NoteMention } from './note-mention';
 import { ContextPathCard } from './context-path-card';
 import { PermissionPicker } from './permission-picker';
 import { ModelPicker } from './model-picker';
+import { SessionTabs, tabTitle } from './session-tabs';
 
 let nextViewId = 0;
 
@@ -24,6 +25,14 @@ interface EntryElements {
 
 export class ChatView extends ItemView {
   private chat?: ChatSession;
+  private tabs?: SessionTabs;
+  private activeTabId?: string;
+  private tabList!: HTMLElement;
+  private tabElements = new Map<string, { row: HTMLElement; select: HTMLButtonElement; label: HTMLElement; status: HTMLElement; close: HTMLButtonElement }>();
+  private empty!: HTMLElement;
+  private closeArea!: HTMLElement;
+  private pendingClose?: string;
+  private composerForm!: HTMLFormElement;
   private unsubscribe?: () => void;
   private log!: HTMLElement;
   private status!: HTMLElement;
@@ -43,7 +52,6 @@ export class ChatView extends ItemView {
   private historyButton!: HTMLButtonElement;
   private refreshButton!: HTMLButtonElement;
   private newSessionButton!: HTMLButtonElement;
-  private sessionTitle!: HTMLElement;
   private permissionPicker?: PermissionPicker;
   private modelPicker?: ModelPicker;
   private unsubscribePreferences?: () => void;
@@ -54,7 +62,8 @@ export class ChatView extends ItemView {
   private renderTimer?: ReturnType<typeof setTimeout>;
   private closed = false;
   private localError?: string;
-  private actionGeneration = 0;
+  private actionGenerations = new Map<string, number>();
+  private viewGeneration = 0;
 
   constructor(leaf: WorkspaceLeaf, private readonly plugin: PiPlugin) { super(leaf); }
   getViewType(): string { return VIEW_TYPE; }
@@ -62,8 +71,12 @@ export class ChatView extends ItemView {
   getIcon(): string { return 'message-square'; }
 
   async onOpen(): Promise<void> {
+    this.viewGeneration++;
     this.closed = false;
     this.localError = undefined;
+    this.activeTabId = undefined;
+    this.tabElements.clear();
+    this.pendingClose = undefined;
     this.contextKey = undefined;
     this.historyKey = undefined;
     this.modelPicker?.destroy();
@@ -79,10 +92,14 @@ export class ChatView extends ItemView {
     this.status = header.createEl('span', { attr: { role: 'status', 'aria-live': 'polite' } });
     this.connectButton = header.createEl('button', { text: '重试连接', attr: { type: 'button' } });
     this.connectButton.hidden = true;
+    const bar = this.contentEl.createDiv({ cls: 'pi-chat-tabs' });
+    this.tabList = bar.createDiv({ cls: 'pi-chat-tab-list', attr: { role: 'tablist', 'aria-label': 'Pi 会话' } });
+    this.newSessionButton = bar.createEl('button', { text: '+', cls: 'pi-chat-new-tab', attr: { type: 'button', 'aria-label': '新建会话' } });
+    this.tabList.onkeydown = (event) => this.navigateTabs(event);
+    this.closeArea = this.contentEl.createDiv({ cls: 'pi-chat-close-area' });
+    this.empty = this.contentEl.createDiv({ cls: 'pi-chat-empty', text: '没有打开的会话。点击 + 新建；关闭标签不会删除历史。' });
     const sessions = this.contentEl.createDiv({ cls: 'pi-chat-session-controls' });
-    this.sessionTitle = sessions.createSpan({ cls: 'pi-chat-session-title', text: '新会话' });
     this.historyButton = sessions.createEl('button', { text: '会话列表', attr: { type: 'button', 'aria-expanded': 'false' } });
-    this.newSessionButton = sessions.createEl('button', { text: '新建会话', attr: { type: 'button' } });
     this.historyPanel = this.contentEl.createDiv({ cls: 'pi-chat-history' });
     this.historyPanel.hidden = true;
     this.refreshButton = this.historyPanel.createEl('button', { text: '刷新列表', attr: { type: 'button' } });
@@ -92,6 +109,7 @@ export class ChatView extends ItemView {
     warning.createEl('summary', { text: '工具级权限 · Vault 不是沙箱' });
     warning.createEl('p', { text: '每次连接/恢复从 Pi 默认开始，不额外审批。只读仅放行 Pi 内置读取/搜索工具；逐次确认对其他工具逐次批准。受信任扩展仍可在工具调用之外执行代码；读取不限制为 Vault 内路径。这不是文件、进程或网络沙箱。Vault 信任另行决定。' });
     warning.createEl('p', { text: '会话保存到 Vault 根目录的 .pi4obsidian/sessions/。历史可能含笔记和工具输出；请检查同步和版本管理规则。TUI 专属扩展界面不受支持。' });
+    warning.createEl('p', { text: '多个会话标签共享 Vault，不提供同笔记写入锁或隔离。请避免并行任务修改同一笔记。' });
     this.errors = this.contentEl.createDiv({ cls: 'pi-chat-error', attr: { role: 'alert' } });
     this.contentEl.createSpan({ cls: 'pi-chat-sr-only', text: 'Pi 对话', attr: { id: `${id}-log-label` } });
     this.log = this.contentEl.createDiv({ cls: 'pi-chat-log', attr: { role: 'log', 'aria-labelledby': `${id}-log-label` } });
@@ -106,7 +124,7 @@ export class ChatView extends ItemView {
       else if (href && !href.startsWith('#')) void this.app.workspace.openLinkText(href, '');
     };
     this.dialogArea = this.contentEl.createDiv({ cls: 'pi-chat-dialogs' });
-    const form = this.contentEl.createEl('form', { cls: 'pi-chat-composer' });
+    const form = this.composerForm = this.contentEl.createEl('form', { cls: 'pi-chat-composer' });
     form.createSpan({ cls: 'pi-chat-sr-only', text: '已添加的笔记上下文', attr: { id: `${id}-context-label` } });
     this.contextList = form.createDiv({ cls: 'pi-chat-context', attr: { role: 'group', 'aria-labelledby': `${id}-context-label` } });
     this.contextPathCard = new ContextPathCard(this.contextList);
@@ -126,9 +144,9 @@ export class ChatView extends ItemView {
     this.permissionPicker = new PermissionPicker(permissionTrigger, `${id}-permission`, (mode) => this.run(() => this.chat!.setPermissionMode(mode)));
     this.taskButton = actions.createEl('button', { text: '发送', cls: 'pi-chat-task-button mod-cta', attr: { type: 'submit' } });
     try {
-      this.chat = this.plugin.acquire(this);
-      this.unsubscribe = this.chat.subscribe((state) => this.update(state));
-      this.unsubscribePreferences = this.plugin.preferences.subscribe(() => this.update(this.chat!.state));
+      this.tabs = this.plugin.acquire(this);
+      this.unsubscribe = this.tabs.subscribe(() => this.updateTabs());
+      this.unsubscribePreferences = this.plugin.preferences.subscribe(() => this.updateTabs());
     } catch (error) {
       this.showError(error);
       for (const button of [this.connectButton, this.taskButton, this.historyButton, this.newSessionButton, permissionTrigger, modelTrigger]) button.disabled = true;
@@ -136,29 +154,32 @@ export class ChatView extends ItemView {
     }
     this.notePicker = new NoteMention(this.composer, inputArea, {
       search: (query) => this.chat!.searchContextPaths(query),
-      choose: (path) => { this.localError = undefined; this.chat!.addContextPath(path); },
+      choose: (path) => { this.tabs?.setError(this.activeTabId!); this.chat!.addContextPath(path); },
       error: (error) => this.showError(error),
     });
-    this.notePicker.setDisabled(this.composer.readOnly);
+    this.notePicker.setDisabled(!this.chat || this.composer.readOnly);
     this.historyButton.onclick = () => {
       this.historyPanel.hidden = !this.historyPanel.hidden;
       this.historyButton.setAttribute('aria-expanded', String(!this.historyPanel.hidden));
       if (!this.historyPanel.hidden) this.run(() => this.chat!.refreshSessions());
     };
     this.refreshButton.onclick = () => this.run(() => this.chat!.refreshSessions());
-    this.newSessionButton.onclick = () => this.run(async () => {
-      await this.chat!.newSession(this.plugin.piPath || undefined);
-      if (!this.historyPanel.hidden) await this.chat!.refreshSessions();
-    });
+    this.newSessionButton.onclick = () => {
+      try { this.tabs!.create(); }
+      catch (error) { this.showError(error); }
+    };
     this.connectButton.onclick = () => {
-      const chat = this.chat!;
-      if (chat.state.phase === 'error') this.run(() => chat.connect(this.plugin.piPath || undefined));
+      const chat = this.chat;
+      if (chat?.state.phase === 'error') this.run(() => chat.connect(this.plugin.piPath || undefined));
     };
     form.onsubmit = (event) => { event.preventDefault(); this.submit(); };
     this.composer.onkeydown = (event) => {
       if (!event.defaultPrevented && event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.isComposing) { event.preventDefault(); this.submit(); }
     };
-    this.composer.oninput = () => this.updateTaskButton(this.latest);
+    this.composer.oninput = () => {
+      if (this.activeTabId) this.tabs?.setDraft(this.activeTabId, this.composer.value);
+      this.updateTaskButton(this.latest);
+    };
     this.taskButton.onclick = () => {
       const chat = this.chat;
       if (chat && !this.closed && this.taskButton.type === 'button' && this.canStop(chat.state)) this.run(() => chat.stop());
@@ -166,6 +187,7 @@ export class ChatView extends ItemView {
   }
 
   async onClose(): Promise<void> {
+    this.viewGeneration++;
     this.closed = true;
     this.notePicker?.destroy();
     this.notePicker = undefined;
@@ -181,7 +203,107 @@ export class ChatView extends ItemView {
     this.renderTimer = undefined;
     this.entries.clear();
     this.dialogs.clear();
+    this.pendingClose = undefined;
+    this.closeArea.empty();
     await this.plugin.release(this);
+  }
+
+  private updateTabs(): void {
+    if (this.closed || !this.tabs) return;
+    const active = this.tabs.active;
+    const ids = new Set(this.tabs.tabs.map((tab) => tab.id));
+    for (const [id, elements] of this.tabElements) if (!ids.has(id)) {
+      elements.row.remove(); this.tabElements.delete(id); this.actionGenerations.delete(id);
+    }
+    for (const tab of this.tabs.tabs) {
+      let elements = this.tabElements.get(tab.id);
+      if (!elements) {
+        const row = this.tabList.createDiv({ cls: 'pi-chat-tab', attr: { role: 'presentation' } });
+        const select = row.createEl('button', { cls: 'pi-chat-tab-select', attr: { type: 'button', role: 'tab' } });
+        select.dataset.tab = tab.id;
+        const label = select.createSpan({ cls: 'pi-chat-tab-title' });
+        const status = select.createSpan({ cls: 'pi-chat-tab-status' });
+        const close = row.createEl('button', { text: '×', cls: 'pi-chat-tab-close', attr: { type: 'button' } });
+        select.onclick = () => this.tabs?.select(tab.id);
+        close.onclick = () => this.requestClose(tab.id);
+        elements = { row, select, label, status, close };
+        this.tabElements.set(tab.id, elements);
+      }
+      const state = tab.session.state;
+      const title = tabTitle(tab);
+      const status = tab.closing ? '关闭中' : state.dialogs.length ? '待处理交互' : phases[state.phase];
+      elements.label.textContent = title;
+      elements.status.textContent = status;
+      elements.row.dataset.attention = String(state.dialogs.length > 0);
+      elements.select.setAttribute('aria-selected', String(tab === active));
+      elements.select.setAttribute('aria-label', `${title} · ${status}`);
+      elements.select.tabIndex = tab === active ? 0 : -1;
+      elements.close.setAttribute('aria-label', `关闭会话：${title}`);
+      elements.close.disabled = tab.closing || this.tabs.disposed;
+    }
+    this.newSessionButton.disabled = this.tabs.disposed;
+    this.empty.hidden = !!active;
+    this.composerForm.hidden = this.log.hidden = this.dialogArea.hidden = !active;
+    this.historyButton.disabled = !active;
+    if (active?.id !== this.activeTabId) {
+      this.activeTabId = active?.id;
+      this.chat = active?.session;
+      this.latest = undefined;
+      this.localError = undefined;
+      this.contextKey = this.historyKey = undefined;
+      clearTimeout(this.renderTimer); this.renderTimer = undefined;
+      this.notePicker?.reset(); this.modelPicker?.hide(); this.permissionPicker?.hide(); this.contextPathCard?.hide();
+      this.log.empty(); this.entries.clear(); this.dialogArea.empty(); this.dialogs.clear(); this.contextList.empty();
+      this.historyList.empty(); this.historyStatus.textContent = '';
+    }
+    if (this.pendingClose && !this.tabs.get(this.pendingClose)) { this.pendingClose = undefined; this.closeArea.empty(); }
+    if (active) {
+      if (this.composer.value !== active.draft) this.composer.value = active.draft;
+      this.update(active.session.state);
+    } else {
+      this.chat = undefined;
+      this.composer.value = '';
+      this.status.textContent = '无打开的会话';
+      this.errors.textContent = this.localError ?? '';
+      this.connectButton.hidden = true;
+      this.taskButton.disabled = true;
+      this.historyPanel.hidden = true;
+      this.historyButton.setAttribute('aria-expanded', 'false');
+      this.notePicker?.setDisabled(true);
+    }
+  }
+
+  private navigateTabs(event: KeyboardEvent): void {
+    const buttons = Array.from(this.tabList.querySelectorAll<HTMLButtonElement>('[role=tab]'));
+    const index = buttons.indexOf(event.target as HTMLButtonElement);
+    if (index < 0 || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const target = buttons[event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
+      : (index + (event.key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length]!;
+    this.tabs?.select(target.dataset.tab!);
+    target.focus();
+  }
+
+  private requestClose(id: string): void {
+    if (!this.tabs?.get(id) || this.tabs.get(id)!.closing) return;
+    const viewGeneration = this.viewGeneration;
+    void this.tabs.close(id).then((closed) => {
+      if (closed || this.closed || viewGeneration !== this.viewGeneration || !this.tabs?.get(id)) return;
+      this.pendingClose = id;
+      this.closeArea.empty();
+      const prompt = this.closeArea.createDiv({ cls: 'pi-chat-close-confirm', attr: { role: 'alertdialog', 'aria-label': '关闭会话确认' } });
+      prompt.createEl('p', { text: `「${tabTitle(this.tabs.get(id)!)}」尚未空闲。停止并关闭这个会话？其他标签继续运行，历史不会删除。` });
+      const cancel = prompt.createEl('button', { text: '取消', attr: { type: 'button' } });
+      const dismiss = () => { this.pendingClose = undefined; this.closeArea.empty(); };
+      cancel.onclick = dismiss;
+      prompt.createEl('button', { text: '停止并关闭', attr: { type: 'button' } }).onclick = () => {
+        if (this.pendingClose !== id || !this.closeArea.contains(prompt)) return;
+        dismiss();
+        this.run(() => this.tabs!.close(id, true), id);
+      };
+      prompt.onkeydown = (event) => { if (event.key === 'Escape') { event.preventDefault(); dismiss(); } };
+      cancel.focus();
+    }).catch((error: unknown) => this.tabs?.setError(id, error instanceof Error ? error.message : '关闭失败。'));
   }
 
   private canSend(state: ChatState): boolean {
@@ -208,38 +330,42 @@ export class ChatView extends ItemView {
   private submit(): void {
     const chat = this.chat;
     if (!chat || this.closed || !this.canSend(chat.state)) return;
-    const composer = this.composer;
-    const value = composer.value;
+    const id = this.activeTabId!;
+    const value = this.composer.value;
     this.notePicker?.reset();
-    composer.value = '';
-    this.updateTaskButton(chat.state);
+    const version = this.tabs!.setDraft(id, '');
     this.run(async () => {
       try { await chat.send(value); }
       catch (error) {
-        if (!this.closed && this.composer === composer && !composer.value) {
-          composer.value = value;
-          this.updateTaskButton(chat.state);
-        }
+        // Preparation may finish after a tab switch. Restore only its own draft,
+        // and never overwrite text the user has since edited in that tab.
+        if (this.tabs?.get(id)?.draftVersion === version) this.tabs?.setDraft(id, value);
         throw error;
       }
-    });
+    }, id);
   }
 
-  private run(action: () => Promise<void>): void {
-    const generation = ++this.actionGeneration;
-    this.localError = undefined;
-    void action().catch((error: unknown) => { if (!this.closed && generation === this.actionGeneration) this.showError(error); });
+  private run(action: () => Promise<unknown>, id = this.activeTabId): void {
+    if (!id || this.closed) return;
+    const generation = (this.actionGenerations.get(id) ?? 0) + 1;
+    const viewGeneration = this.viewGeneration;
+    this.actionGenerations.set(id, generation);
+    this.tabs?.setError(id);
+    void action().catch((error: unknown) => {
+      if (!this.closed && viewGeneration === this.viewGeneration && generation === this.actionGenerations.get(id)) this.tabs?.setError(id, error instanceof Error ? error.message : '操作失败。');
+    });
   }
   private showError(error: unknown): void {
-    this.localError = error instanceof Error ? error.message : '操作失败。';
-    this.errors.textContent = this.localError;
+    const message = error instanceof Error ? error.message : '操作失败。';
+    if (this.activeTabId) this.tabs?.setError(this.activeTabId, message);
+    else { this.localError = message; this.errors.textContent = message; }
   }
 
   private update(state: ChatState): void {
     if (this.closed) return;
     this.latest = state;
     this.status.textContent = state.dialogs.some((dialog) => dialog.source === 'trust') ? '等待 Vault 信任确认' : phases[state.phase];
-    this.errors.textContent = this.localError ?? state.error ?? state.models.scopeError ?? state.models.error ?? '';
+    this.errors.textContent = this.tabs?.active?.error ?? state.error ?? state.models.scopeError ?? state.models.error ?? '';
     this.connectButton.hidden = state.phase !== 'error';
     this.connectButton.disabled = state.phase !== 'error';
     this.updateTaskButton(state);
@@ -262,17 +388,13 @@ export class ChatView extends ItemView {
 
   private renderSessions(state: ChatState): void {
     const idle = ['idle', 'disconnected', 'error'].includes(state.phase);
-    this.newSessionButton.disabled = !idle;
     this.refreshButton.disabled = state.historyLoading === true;
-    const first = state.entries.find((entry) => entry.role === 'user');
-    this.sessionTitle.textContent = state.sessions.find((item) => item.file === state.sessionFile)?.title
-      ?? (first && first.role !== 'tool' ? first.text.replace(/\s+/gu, ' ').slice(0, 48) : '新会话');
     const key = JSON.stringify([idle, state.historyLoading, state.historyError, state.sessionFile, state.sessions]);
     if (key === this.historyKey) return;
     this.historyKey = key;
     this.historyList.empty();
     this.historyStatus.textContent = state.historyError ?? (state.historyLoading ? '正在读取当前 Vault 的历史…'
-      : !idle ? '请先停止当前任务并等待空闲，再新建或恢复。'
+      : !idle ? '当前标签请先停止任务并等待空闲，再恢复历史；可点击 + 新建并行会话。'
         : !state.sessions.length ? '当前 Vault 尚无已保存会话。发送消息后将由 Pi 保存原生 JSONL。' : '选择会话恢复，不会重新执行历史任务。');
     for (const session of state.sessions) {
       const row = this.historyList.createDiv({ cls: 'pi-chat-history-row' });
@@ -282,10 +404,12 @@ export class ChatView extends ItemView {
       if (session.file === state.sessionFile) open.setAttribute('aria-current', 'true');
       open.disabled = !idle || Boolean(session.error) || state.historyLoading === true;
       if (session.error) row.createDiv({ cls: 'pi-chat-error', text: session.error });
+      const chat = this.chat!;
+      const id = this.activeTabId!;
       open.onclick = () => this.run(async () => {
-        await this.chat!.restoreSession(session.file, this.plugin.piPath || undefined);
-        await this.chat!.refreshSessions();
-      });
+        await this.tabs!.restore(id, session.file);
+        await chat.refreshSessions();
+      }, id);
     }
   }
 
@@ -306,7 +430,11 @@ export class ChatView extends ItemView {
       row.createSpan({ cls: 'pi-chat-chip-source', text, attr: { id: sourceId } });
       const remove = row.createEl('button', { text: '×', attr: { type: 'button', 'aria-labelledby': `${this.removeLabelId} ${sourceId}` } });
       remove.disabled = locked;
-      remove.onclick = () => this.run(async () => this.chat!.removeContext(item.id));
+      const chat = this.chat!;
+      const id = this.activeTabId!;
+      remove.onclick = () => {
+        if (this.chat === chat && this.contextList.contains(row)) this.run(async () => chat.removeContext(item.id), id);
+      };
     }
   }
 
@@ -373,7 +501,11 @@ export class ChatView extends ItemView {
       remember = label.createEl('input', { attr: { type: 'checkbox' } });
       label.appendText('记住此 Vault 的决定（保存到 Pi 信任记录）');
     }
-    const finish = (answer: DialogAnswer) => this.run(() => this.chat!.respond(dialog.id, { ...answer, remember: remember?.checked }));
+    const chat = this.chat!;
+    const id = this.activeTabId!;
+    const finish = (answer: DialogAnswer) => {
+      if (this.chat === chat && this.dialogArea.contains(form)) this.run(() => chat.respond(dialog.id, { ...answer, remember: remember?.checked }), id);
+    };
     const buttons = form.createDiv({ cls: 'pi-chat-actions' });
     const cancelButton = buttons.createEl('button', { text: '取消', attr: { type: 'button' } });
     cancelButton.onclick = () => finish({ cancelled: true });

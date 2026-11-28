@@ -8,6 +8,7 @@ import { ChatSession } from '../src/chat-session';
 import { installDomHelpers } from './fixtures/obsidian-ui';
 import type { NoteSelection } from '../src/note-context';
 import { PluginPreferences } from '../src/plugin-preferences';
+import { tabsFor } from './fixtures/session-tabs';
 
 let chat: ChatSession;
 let view: ChatView;
@@ -32,7 +33,8 @@ beforeEach(async () => {
     activeNote: () => active,
     readNote: async () => { throw new Error('Mount tests must never read or connect to Pi.'); },
   } });
-  const plugin = { acquire: () => chat, release: () => chat.close(), preferences: new PluginPreferences(undefined, async () => {}) } as unknown as PiPlugin;
+  const tabs = tabsFor(chat);
+  const plugin = { acquire: () => tabs, release: () => tabs.dispose(), preferences: new PluginPreferences(undefined, async () => {}) } as unknown as PiPlugin;
   view = new ChatView({ app: {} } as unknown as WorkspaceLeaf, plugin);
   await view.onOpen();
   root = view.contentEl;

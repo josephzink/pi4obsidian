@@ -61,7 +61,7 @@ process.stdin.on('end', () => {
 });
 
 function handle(command) {
-  trace({ type: 'command', command: command.type });
+  trace({ type: 'command', pid: process.pid, command: command.type });
   if (command.type === 'get_state') {
     stateQueries++;
     if (changedModel && !rejectedState && process.env.FAKE_PI_MODELS === 'state-failure') {

@@ -27,7 +27,7 @@ beforeEach(async () => {
 afterEach(async () => {
   tab.hide();
   plugin.onunload();
-  await plugin.chatSession?.close();
+  await plugin.sessionTabs?.dispose();
   await rm(vault, { recursive: true, force: true });
   document.body.replaceChildren();
 });
@@ -57,8 +57,9 @@ it('设置页重复显示/隐藏与插件卸载清理面板，工作区就绪前
   expect(tab.containerEl.querySelectorAll('.pi-model-preferences')).toHaveLength(1);
   const first = {} as ChatView;
   const second = {} as ChatView;
-  const chat = plugin.acquire(first);
-  expect(plugin.acquire(second)).toBe(chat);
+  const tabs = plugin.acquire(first);
+  const chat = tabs.active!.session;
+  expect(plugin.acquire(second)).toBe(tabs);
   expect(plugin.chatSession).toBe(chat);
   expect(chat.state.phase).toBe('disconnected');
   await plugin.preferences.setVisibleModels([]);

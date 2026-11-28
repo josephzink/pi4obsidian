@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import type { App, PluginManifest, ViewState, WorkspaceLeaf } from 'obsidian';
 import PiPlugin from '../src/main';
 import { ChatView, VIEW_TYPE } from '../src/chat-view';
-import { FileSystemAdapter, installDomHelpers } from './fixtures/obsidian-ui';
+import { FileSystemAdapter, MarkdownView, installDomHelpers } from './fixtures/obsidian-ui';
 
 interface HostLeaf {
   app: App;
@@ -26,6 +26,7 @@ let command: () => void;
 let mountGate: Promise<void> | undefined;
 let closeRequests: Promise<void>[];
 let collapsed: boolean;
+let workspaceEvents: Map<string, () => void>;
 const fixture = resolve('tests/fixtures/fake-pi.mjs');
 const manifest = { id: 'pi4obsidian', name: 'Pi for Obsidian', version: '0.1.0', minAppVersion: '1.5.0', description: '', author: '' } as PluginManifest;
 
@@ -70,9 +71,11 @@ beforeEach(async () => {
   vi.stubEnv('PI_CODING_AGENT_DIR', join(vault, 'isolated-agent'));
   vi.stubEnv('FAKE_PI_TRACE', join(vault, 'trace.jsonl'));
   leaves = []; readyCallbacks = []; closeRequests = []; collapsed = true; mountGate = undefined;
+  workspaceEvents = new Map();
   app = {
     workspace: {
-      on: () => ({}), onLayoutReady: (callback: () => void) => readyCallbacks.push(callback),
+      on: (name: string, callback: () => void) => { workspaceEvents.set(name, callback); return {}; },
+      onLayoutReady: (callback: () => void) => readyCallbacks.push(callback),
       getLeavesOfType: (type: string) => leaves.filter((leaf) => leaf.state?.type === type),
       getRightLeaf: vi.fn(() => newLeaf()),
       revealLeaf: vi.fn(async (leaf: HostLeaf) => { collapsed = false; await mount(leaf); }),
@@ -89,7 +92,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   plugin.onunload();
-  await plugin.chatSession?.close();
+  await plugin.sessionTabs?.dispose();
   for (const leaf of [...leaves]) leaf.detach();
   await Promise.all(closeRequests);
   await rm(vault, { recursive: true, force: true });
@@ -273,4 +276,229 @@ it('隐藏的待决定信任在禁用插件时取消且清理子进程，不能�
   expect(alive(pid)).toBe(false);
   expect(plugin.chatSession?.state.dialogs).toEqual([]);
   expect((await trace()).some((record) => record.type === 'trust_response' && record.trusted === true)).toBe(false);
+});
+
+function root(): HTMLElement { return leaves[0]!.view!.contentEl; }
+function input(): HTMLTextAreaElement { return root().querySelector('.pi-chat-composer textarea')!; }
+function draft(value: string): void { input().value = value; input().dispatchEvent(new Event('input', { bubbles: true })); }
+function action(text: string): HTMLButtonElement { return Array.from(root().querySelectorAll<HTMLButtonElement>('button')).find((button) => button.textContent === text)!; }
+function tabButtons(): HTMLButtonElement[] { return Array.from(root().querySelectorAll('[role=tab]')); }
+function selectTab(index: number): void { tabButtons()[index]!.click(); }
+async function newTab(): Promise<void> {
+  root().querySelector<HTMLButtonElement>('[aria-label="新建会话"]')!.click();
+  await vi.waitFor(() => expect(plugin.chatSession?.state.phase).toBe('idle'));
+}
+async function boot(): Promise<void> { ready(); await vi.waitFor(() => expect(plugin.chatSession?.state.phase).toBe('idle')); }
+async function sendHold(): Promise<void> {
+  draft('hold'); action('发送').click();
+  await vi.waitFor(() => expect(plugin.chatSession?.state.entries.some((entry) => entry.role === 'tool' && entry.status === 'running')).toBe(true));
+  expect(plugin.chatSession?.state.phase).toBe('running');
+}
+
+it('#10 两个真实子进程的任务重叠，切换、停止、异常只影响各自标签', async () => {
+  await boot();
+  const a = plugin.chatSession!;
+  await sendHold();
+  await newTab();
+  const b = plugin.chatSession!;
+  await sendHold();
+  expect(a.state.phase).toBe('running'); expect(b.state.phase).toBe('running');
+  expect(a.state.sessionFile).not.toBe(b.state.sessionFile);
+  const pids = (await starts()).map((record) => record.pid as number);
+  expect(pids).toHaveLength(2);
+  expect(pids.every(alive)).toBe(true);
+  expect(new Set((await trace()).filter((record) => record.command === 'prompt').map((record) => record.pid)).size).toBe(2);
+  selectTab(0);
+  expect(plugin.chatSession).toBe(a);
+  expect(action('停止').disabled).toBe(false);
+  action('停止').click();
+  await vi.waitFor(() => expect(a.state.phase).toBe('idle'));
+  expect(b.state.phase).toBe('running');
+  await expect(a.send('exit')).rejects.toThrow();
+  expect(a.state.phase).toBe('error');
+  expect(b.state.phase).toBe('running');
+  expect(alive(pids[1]!)).toBe(true);
+  selectTab(1);
+  expect(root().querySelector('[role=alert]')?.textContent).toBe('');
+  expect(action('停止').disabled).toBe(false);
+});
+
+it('#10 草稿、附件、模型、effort 和权限独立，设置页快照跟随当前标签', async () => {
+  await boot();
+  const a = plugin.chatSession!;
+  vi.spyOn(app.vault, 'getMarkdownFiles').mockReturnValue([{ path: '甲.md' }, { path: '乙.md' }] as never);
+  a.addContextPath('甲.md');
+  draft('甲的草稿');
+  await a.setModel('fixture', 'reasoning');
+  await a.setThinkingLevel('high');
+  await a.setPermissionMode('read-only');
+  const observed: unknown[] = [];
+  const unsubscribe = plugin.subscribeSession(() => observed.push(plugin.chatSession));
+  await newTab();
+  const b = plugin.chatSession!;
+  expect(b.state.permissionMode).toBe('pi-default');
+  expect(b.state.models.current?.id).toBe('offline');
+  expect(b.state.models.thinkingLevel).toBe('off');
+  expect(input().value).toBe(''); expect(b.state.contexts).toEqual([]);
+  b.addContextPath('乙.md');
+  draft('乙的草稿');
+  await b.setPermissionMode('confirm');
+  selectTab(0);
+  expect(input().value).toBe('甲的草稿');
+  expect(root().querySelector('.pi-chat-context')?.textContent).toContain('甲.md');
+  expect(root().querySelector('.pi-chat-context')?.textContent).not.toContain('乙.md');
+  expect(root().querySelector('.pi-chat-model-name')?.textContent).toBe('思考模型');
+  expect(root().querySelector('.pi-chat-model-effort')?.textContent).toBe('high');
+  expect(root().querySelector('.pi-chat-permission-value')?.textContent).toBe('只读');
+  expect(a.state.permissionMode).toBe('read-only');
+  selectTab(1);
+  expect(input().value).toBe('乙的草稿');
+  expect(root().querySelector('.pi-chat-permission-value')?.textContent).toBe('逐次确认');
+  expect(observed).toEqual([b, a, b]);
+  unsubscribe();
+});
+
+it('#10 后台审批不抢焦点、不代答，两个标签的对话和旧 DOM 事件不会串线', async () => {
+  await boot();
+  const a = plugin.chatSession!;
+  await a.setPermissionMode('confirm');
+  await newTab();
+  const b = plugin.chatSession!;
+  await b.setPermissionMode('confirm');
+  const pendingA = a.send('permission-dialog');
+  void pendingA.catch(() => {});
+  input().focus();
+  await vi.waitFor(() => expect(a.state.dialogs).toHaveLength(1));
+  expect(a.state.phase).toBe('waiting');
+  expect(document.activeElement).toBe(input());
+  expect(root().querySelector('.pi-chat-dialog')).toBeNull();
+  expect(tabButtons()[0]!.textContent).toContain('待处理交互');
+  const pendingB = b.send('permission-dialog');
+  void pendingB.catch(() => {});
+  await vi.waitFor(() => expect(b.state.dialogs).toHaveLength(1));
+  const staleAllowB = action('允许');
+  selectTab(0);
+  staleAllowB.click();
+  expect(a.state.dialogs).toHaveLength(1); expect(b.state.dialogs).toHaveLength(1);
+  expect(root().querySelector('.pi-chat-dialog')?.textContent).toContain('ui-parent');
+  action('拒绝').click();
+  await pendingA;
+  expect(a.state.entries.some((entry) => entry.role === 'notice' && entry.text === 'permission:false')).toBe(true);
+  expect(b.state.phase).toBe('waiting');
+  selectTab(1);
+  action('允许').click();
+  await pendingB;
+  expect(b.state.entries.some((entry) => entry.role === 'notice' && entry.text === 'permission:true')).toBe(true);
+});
+
+it('#10 运行标签关闭需要确认，取消/Esc/旧确认不关闭；确认只停止目标且保留历史', async () => {
+  await boot();
+  const a = plugin.chatSession!;
+  await sendHold();
+  const file = a.state.sessionFile!;
+  const before = await readFile(file, 'utf8');
+  await newTab();
+  const b = plugin.chatSession!;
+  await sendHold();
+  const pidA = (await starts())[0]!.pid as number;
+  const closeA = () => root().querySelectorAll<HTMLButtonElement>('.pi-chat-tab-close')[0]!.click();
+  closeA();
+  await vi.waitFor(() => expect(root().querySelector('[role=alertdialog]')).not.toBeNull());
+  const staleConfirm = action('停止并关闭');
+  action('取消').click(); staleConfirm.click();
+  expect(plugin.sessionTabs!.tabs).toHaveLength(2);
+  expect(a.state.phase).toBe('running');
+  closeA();
+  await vi.waitFor(() => expect(root().querySelector('[role=alertdialog]')).not.toBeNull());
+  root().querySelector('[role=alertdialog]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  expect(root().querySelector('[role=alertdialog]')).toBeNull();
+  expect(a.state.phase).toBe('running');
+  closeA();
+  await vi.waitFor(() => expect(root().querySelector('[role=alertdialog]')).not.toBeNull());
+  action('停止并关闭').click();
+  await vi.waitFor(() => expect(plugin.sessionTabs!.tabs).toHaveLength(1));
+  expect(alive(pidA)).toBe(false);
+  expect(plugin.chatSession).toBe(b); expect(b.state.phase).toBe('running');
+  expect(await readFile(file, 'utf8')).toBe(before);
+  action('停止').click();
+  await vi.waitFor(() => expect(b.state.phase).toBe('idle'));
+  root().querySelector<HTMLButtonElement>('.pi-chat-tab-close')!.click();
+  await vi.waitFor(() => expect(tabButtons()).toHaveLength(0));
+  expect(root().querySelector('[role=alertdialog]')).toBeNull();
+  expect(root().querySelector<HTMLElement>('.pi-chat-empty')!.hidden).toBe(false);
+  expect(root().querySelector<HTMLElement>('.pi-chat-composer')!.hidden).toBe(true);
+  await plugin.openChat(); ready();
+  expect(plugin.sessionTabs!.tabs).toHaveLength(0);
+  await newTab();
+  expect(plugin.sessionTabs!.tabs).toHaveLength(1);
+  expect(await starts()).toHaveLength(3);
+});
+
+it('#10 自动编辑器选区只进入当前标签，延迟事件不会把旧选区送入新标签', async () => {
+  await boot();
+  let selected = '甲选区';
+  const editor = Object.assign(new MarkdownView(), {
+    file: { path: '选区.md' }, getMode: () => 'source',
+    editor: { listSelections: () => [{ anchor: { line: 0, ch: 0 }, head: { line: 0, ch: 3 } }], getRange: () => selected },
+  });
+  vi.spyOn(app.workspace, 'getActiveViewOfType').mockReturnValue(editor as never);
+  vi.spyOn(app.vault, 'getMarkdownFiles').mockReturnValue([{ path: '选区.md' }] as never);
+  const a = plugin.chatSession!;
+  workspaceEvents.get('active-leaf-change')!();
+  await vi.waitFor(() => expect(a.state.contexts[0]).toMatchObject({ text: '甲选区' }));
+  await newTab();
+  const b = plugin.chatSession!;
+  expect(b.state.contexts).toEqual([]);
+  selected = '乙选区'; workspaceEvents.get('active-leaf-change')!();
+  await vi.waitFor(() => expect(b.state.contexts[0]).toMatchObject({ text: '乙选区' }));
+  selectTab(0);
+  selected = '迟到的甲'; workspaceEvents.get('active-leaf-change')!();
+  selectTab(1);
+  await new Promise((resolveWait) => setTimeout(resolveWait, 100));
+  expect(b.state.contexts[0]).toMatchObject({ text: '乙选区' });
+  expect(a.state.contexts[0]).toMatchObject({ text: '甲选区' });
+  selected = '最新乙'; workspaceEvents.get('active-leaf-change')!();
+  await vi.waitFor(() => expect(b.state.contexts[0]).toMatchObject({ text: '最新乙' }));
+});
+
+it('#10 标签键盘切换清理旧模型/权限弹层、保持各自草稿，后台更新不挪走焦点', async () => {
+  await boot();
+  const a = plugin.chatSession!;
+  draft('甲草稿');
+  await newTab(); draft('乙草稿');
+  root().querySelector<HTMLButtonElement>('.pi-chat-model-trigger')!.click();
+  expect(document.querySelector('.pi-model-card')).not.toBeNull();
+  selectTab(0);
+  expect(document.querySelector('.pi-model-card')).toBeNull();
+  root().querySelector<HTMLButtonElement>('.pi-chat-permissions')!.click();
+  expect(document.querySelector('.pi-permission-card')).not.toBeNull();
+  tabButtons()[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+  expect(document.querySelector('.pi-permission-card')).toBeNull();
+  expect(input().value).toBe('乙草稿');
+  expect(document.activeElement).toBe(tabButtons()[1]);
+  await a.refreshModels();
+  expect(document.activeElement).toBe(tabButtons()[1]);
+  tabButtons()[1]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+  expect(input().value).toBe('甲草稿');
+  expect(tabButtons()[0]!.getAttribute('aria-selected')).toBe('true');
+});
+
+it('#10 禁用插件同时清理运行、隐藏信任和启动中的所有独立连接', async () => {
+  await boot();
+  await sendHold();
+  vi.stubEnv('FAKE_PI_TRUST', 'ask');
+  root().querySelector<HTMLButtonElement>('[aria-label="新建会话"]')!.click();
+  await vi.waitFor(() => expect(plugin.chatSession?.state.phase).toBe('waiting'));
+  vi.stubEnv('FAKE_PI_TRUST', ''); vi.stubEnv('FAKE_PI_SILENT', '1');
+  root().querySelector<HTMLButtonElement>('[aria-label="新建会话"]')!.click();
+  await vi.waitFor(async () => expect(await starts()).toHaveLength(3));
+  const pids = (await starts()).map((record) => record.pid as number);
+  expect(pids.every(alive)).toBe(true);
+  const sessions = plugin.sessionTabs!.tabs.map((tab) => tab.session);
+  plugin.onunload();
+  await plugin.sessionTabs!.dispose();
+  expect(pids.some(alive)).toBe(false);
+  expect(sessions.every((session) => session.state.phase === 'disconnected' && !session.state.dialogs.length)).toBe(true);
+  expect((await trace()).some((record) => record.type === 'trust_response' && record.trusted === true)).toBe(false);
+  await expect(readFile(join(vault, 'ORPHANED_TASK'))).rejects.toThrow();
 });

@@ -10,6 +10,7 @@ import { ChatView } from '../src/chat-view';
 import { ChatSession } from '../src/chat-session';
 import { PluginPreferences } from '../src/plugin-preferences';
 import { installDomHelpers } from './fixtures/obsidian-ui';
+import { tabsFor } from './fixtures/session-tabs';
 
 let vault: string;
 let chat: ChatSession;
@@ -23,7 +24,8 @@ async function mount(scenario?: string) {
   chat = new ChatSession({ vaultPath: vault, bridgePath: fixture, executablePath: fixture,
     env: { PATH: process.env.PATH, HOME: vault, FAKE_PI_MODELS: scenario },
     modelPolicy: () => ({ visibleModels: preferences.visibleModels, defaultModel: preferences.defaultModel }) });
-  const plugin = { acquire: () => chat, release: () => chat.close(), preferences } as unknown as PiPlugin;
+  const tabs = tabsFor(chat);
+  const plugin = { acquire: () => tabs, release: () => tabs.dispose(), preferences } as unknown as PiPlugin;
   view = new ChatView({ app: {} } as unknown as WorkspaceLeaf, plugin);
   await view.onOpen();
   root = view.contentEl;
@@ -82,7 +84,7 @@ it('选择模型后 card 保持打开并刷新真实 effort，拖动只预览，
   expect(root.querySelector('.pi-chat-model-name')?.textContent).toBe('同名模型');
   expect(trigger().disabled).toBe(true);
   expect(button('发送').disabled).toBe(true);
-  expect(button('新建会话').disabled).toBe(true);
+  expect(root.querySelector<HTMLButtonElement>('[aria-label="新建会话"]')!.disabled).toBe(false);
   expect(root.querySelector<HTMLButtonElement>('.pi-chat-permissions')!.disabled).toBe(true);
   expect(card()?.textContent).toContain('查询并确认');
   await settled();
@@ -224,6 +226,7 @@ it('范围即时过滤 card，不偷偷切换实际模型，但禁发直至显�
   expect(root.querySelector('[role=alert]')?.textContent).toContain('不在插件设置的范围');
   const composer = root.querySelector('textarea')!;
   composer.value = '保留范围外时的草稿';
+  composer.dispatchEvent(new Event('input', { bubbles: true }));
   composer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }));
   expect(composer.value).toBe('保留范围外时的草稿');
   model('other', 'offline').click();

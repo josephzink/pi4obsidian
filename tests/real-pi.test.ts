@@ -9,12 +9,16 @@ import type { AddressInfo } from 'node:net';
 import { ChatSession } from '../src/chat-session';
 import { checkVaultDirectory, readVaultNote } from '../src/note-context';
 import type { ModelPolicy } from '../src/model-policy';
+import { SessionTabs } from '../src/session-tabs';
 
 let root: string;
 let vault: string;
 let agentDir: string;
 let bridgePath: string;
 let chat: ChatSession;
+let createChat: () => ChatSession;
+let holdResponses: boolean;
+let releaseResponses: { model: string; finish: () => void }[];
 let bridgeBuildDir: string;
 let server: Server;
 let modelRequests: number;
@@ -34,6 +38,8 @@ beforeEach(async () => {
   await mkdir(join(vault, '.pi', 'extensions'), { recursive: true });
   await mkdir(agentDir);
   modelRequests = 0;
+  holdResponses = false;
+  releaseResponses = [];
   toolReplies = [];
   requestModels = [];
   modelPolicy = { visibleModels: null, defaultModel: null };
@@ -42,15 +48,21 @@ beforeEach(async () => {
     request.setEncoding('utf8');
     request.on('data', (chunk: string) => { body += chunk; });
     request.on('end', () => {
-      requestModels.push(String(JSON.parse(body).model));
+      const requestedModel = String(JSON.parse(body).model);
+      requestModels.push(requestedModel);
       modelRequests++;
       response.writeHead(200, { 'Content-Type': 'text/event-stream' });
       const tools = toolReplies.shift() ?? [];
       const delta = tools.length ? { role: 'assistant', tool_calls: tools.map((tool, index) => ({ index, id: `fixture-${modelRequests}-${index}`, type: 'function', function: { name: tool.name, arguments: JSON.stringify(tool.args) } })) }
         : { role: 'assistant', content: '本地协议夹具回复' };
-      response.write(`data: ${JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 0, model: 'offline', choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`);
-      response.write(`data: ${JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 0, model: 'offline', choices: [{ index: 0, delta: {}, finish_reason: tools.length ? 'tool_calls' : 'stop' }] })}\n\n`);
-      response.end('data: [DONE]\n\n');
+      const finish = () => {
+        if (response.destroyed) return;
+        response.write(`data: ${JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 0, model: 'offline', choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`);
+        response.write(`data: ${JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 0, model: 'offline', choices: [{ index: 0, delta: {}, finish_reason: tools.length ? 'tool_calls' : 'stop' }] })}\n\n`);
+        response.end('data: [DONE]\n\n');
+      };
+      if (holdResponses) { response.flushHeaders(); releaseResponses.push({ model: requestedModel, finish }); }
+      else finish();
     });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -69,7 +81,7 @@ beforeEach(async () => {
   const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
   await writeFile(launcher, `#!/bin/sh\nexec node ${quote(resolve('node_modules/@earendil-works/pi-coding-agent/dist/cli.js'))} "$@"\n`);
   await chmod(launcher, 0o755);
-  chat = new ChatSession({ vaultPath: vault, executablePath: process.env.PI4OBSIDIAN_TEST_PI || launcher, bridgePath, timeoutMs: 8_000, permissionTimeoutMs: 1_500,
+  createChat = () => new ChatSession({ vaultPath: vault, executablePath: process.env.PI4OBSIDIAN_TEST_PI || launcher, bridgePath, timeoutMs: 8_000, permissionTimeoutMs: 1_500,
     env: { PATH: process.env.PATH, HOME: root, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1' },
     modelPolicy: () => modelPolicy,
     contextSource: {
@@ -78,6 +90,7 @@ beforeEach(async () => {
       readNote: (path, kind) => readVaultNote(vault, path, kind),
     },
   });
+  chat = createChat();
 });
 afterEach(async () => {
   await chat?.close();
@@ -584,4 +597,74 @@ it('真实 Pi 扩展命令改变模型/等级后，前端查询实际状态，�
   expect(chat.state.models.thinkingLevel).toBe('low');
   expect(chat.state.models.levels).toEqual(['off', 'low', 'high', 'xhigh']);
   expect(modelRequests).toBe(0);
+});
+
+it('真实 Pi 的两个独立标签同时等待本地 SSE，关闭一个不会取消另一个或改全局设置', async () => {
+  await writeFile(join(agentDir, 'trust.json'), JSON.stringify({ [vault]: false }));
+  const settingsBefore = await readFile(join(agentDir, 'settings.json'), 'utf8');
+  const modelsBefore = await readFile(join(agentDir, 'models.json'), 'utf8');
+  let first = true;
+  const tabs = new SessionTabs(() => {
+    if (first) { first = false; return chat; }
+    return createChat();
+  }, () => undefined);
+  try {
+    tabs.initialize(true);
+    const a = tabs.active!;
+    await vi.waitFor(() => expect(a.session.state.phase).toBe('idle'), { timeout: 8_000 });
+    await a.session.setPermissionMode('read-only');
+    await a.session.setModel('fixture', 'offline-reasoning');
+    await a.session.setThinkingLevel('high');
+    const b = tabs.create();
+    await vi.waitFor(() => expect(b.session.state.phase).toBe('idle'), { timeout: 8_000 });
+    expect(b.session.state.permissionMode).toBe('pi-default');
+    expect(b.session.state.models.current?.id).toBe('offline');
+    holdResponses = true;
+    await a.session.send('并行任务甲');
+    await b.session.send('并行任务乙');
+    await vi.waitFor(() => expect(modelRequests).toBe(2), { timeout: 8_000 });
+    expect(new Set(requestModels)).toEqual(new Set(['offline-reasoning', 'offline']));
+    expect(a.session.state.phase).toBe('running'); expect(b.session.state.phase).toBe('running');
+    const aFile = a.session.state.sessionFile!;
+    const bFile = b.session.state.sessionFile!;
+    expect(aFile).not.toBe(bFile);
+    expect(await tabs.close(a.id)).toBe(false);
+    expect(await tabs.close(a.id, true)).toBe(true);
+    expect(a.session.state.phase).toBe('disconnected');
+    expect(b.session.state.phase).toBe('running');
+    holdResponses = false;
+    releaseResponses.find((response) => response.model === 'offline')!.finish();
+    await vi.waitFor(() => expect(b.session.state.phase).toBe('idle'), { timeout: 8_000 });
+    expect(b.session.state.entries).toEqual(expect.arrayContaining([expect.objectContaining({ role: 'assistant', text: '本地协议夹具回复' })]));
+    await access(aFile); await access(bFile);
+    expect(modelRequests).toBe(2);
+    expect(await readFile(join(agentDir, 'settings.json'), 'utf8')).toBe(settingsBefore);
+    expect(await readFile(join(agentDir, 'models.json'), 'utf8')).toBe(modelsBefore);
+    await expect(access(join(agentDir, 'sessions'))).rejects.toThrow();
+  } finally { await tabs.dispose(); }
+});
+
+it('真实 Pi 并行标签的权限策略分别生效：只读实际阻止写入，另一个默认标签仍可落盘', async () => {
+  await writeFile(join(agentDir, 'trust.json'), JSON.stringify({ [vault]: false }));
+  const tabs = new SessionTabs(createChat, () => undefined);
+  try {
+    tabs.initialize(true);
+    const a = tabs.active!.session;
+    await vi.waitFor(() => expect(a.state.phase).toBe('idle'), { timeout: 8_000 });
+    await a.setPermissionMode('read-only');
+    const b = tabs.create().session;
+    await vi.waitFor(() => expect(b.state.phase).toBe('idle'), { timeout: 8_000 });
+    toolReplies.push([{ name: 'write', args: { path: '标签甲禁止.md', content: '不得写入' } }]);
+    await a.send('甲测试写入');
+    await vi.waitFor(() => expect(a.state.phase).toBe('idle'), { timeout: 8_000 });
+    await expect(access(join(vault, '标签甲禁止.md'))).rejects.toThrow();
+    expect(a.state.entries).toEqual(expect.arrayContaining([expect.objectContaining({ role: 'tool', name: 'write', status: 'error', output: expect.stringContaining('只读模式阻止') })]));
+    expect(b.state.permissionMode).toBe('pi-default');
+    toolReplies.push([{ name: 'write', args: { path: '标签乙允许.md', content: '仅乙写入' } }]);
+    await b.send('乙测试写入');
+    await vi.waitFor(() => expect(b.state.phase).toBe('idle'), { timeout: 8_000 });
+    expect(await readFile(join(vault, '标签乙允许.md'), 'utf8')).toBe('仅乙写入');
+    expect(a.state.permissionMode).toBe('read-only');
+    expect(b.state.dialogs).toEqual([]);
+  } finally { await tabs.dispose(); }
 });
