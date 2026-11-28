@@ -1,17 +1,19 @@
-import { mkdir, realpath, lstat, access } from 'node:fs/promises';
+import { realpath, access } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
+import { delimiter, isAbsolute, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { RpcProcess, object, type WireRecord } from './rpc-process';
 import { resolveLaunchEnvironment } from './launch-environment';
 import { contextLabel, type ContextLabel, type ContextSnapshot, type ContextSource, type DraftContext } from './note-context';
+import { historyPaths, listSessions, readSession, restoredEntries, sessionLocation, type SessionSummary } from './session-history';
 
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'notice';
   text: string;
   pending?: boolean;
+  historical?: boolean;
   contexts?: ContextLabel[];
 }
 export interface ToolActivity {
@@ -21,6 +23,7 @@ export interface ToolActivity {
   args: unknown;
   output: string;
   status: 'running' | 'success' | 'error';
+  historical?: boolean;
 }
 export type ChatEntry = ChatMessage | ToolActivity;
 export interface ChatDialog {
@@ -35,11 +38,14 @@ export interface ChatDialog {
 }
 export interface DialogAnswer { cancelled?: boolean; confirmed?: boolean; value?: string; remember?: boolean }
 export interface ChatState {
-  phase: 'disconnected' | 'connecting' | 'idle' | 'preparing' | 'running' | 'waiting' | 'stopping' | 'error' | 'closing';
+  phase: 'disconnected' | 'connecting' | 'idle' | 'preparing' | 'running' | 'waiting' | 'stopping' | 'error' | 'closing' | 'switching';
   permissionMode: 'pi-default';
   entries: ChatEntry[];
   dialogs: ChatDialog[];
   contexts: DraftContext[];
+  sessions: SessionSummary[];
+  historyLoading?: boolean;
+  historyError?: string;
   sessionFile?: string;
   error?: string;
 }
@@ -53,7 +59,7 @@ export interface ChatOptions {
 }
 
 export class ChatSession {
-  private current: ChatState = { phase: 'disconnected', permissionMode: 'pi-default', entries: [], dialogs: [], contexts: [] };
+  private current: ChatState = { phase: 'disconnected', permissionMode: 'pi-default', entries: [], dialogs: [], contexts: [], sessions: [] };
   private preparation?: AbortController;
   private selectionKey = '';
   private autoSelectionIds = new Set<string>();
@@ -69,14 +75,19 @@ export class ChatSession {
   private epoch = 0;
   private closing?: Promise<void>;
   private connected = false;
+  private activityVersion = 0;
   private stopping = false;
   private launchAbort?: AbortController;
+  private opening?: symbol;
+  private historyGeneration = 0;
+  private historyRequest?: Promise<void>;
 
   constructor(private readonly options: ChatOptions) {}
   get state(): ChatState {
     const state = structuredClone(this.current);
     if (!['error', 'closing', 'disconnected'].includes(state.phase)) {
       if (this.stopping) state.phase = 'stopping';
+      else if (this.opening && state.phase === 'idle') state.phase = 'switching';
       else if (this.preparation) state.phase = 'preparing';
       else if (state.dialogs.length) state.phase = 'waiting';
     }
@@ -89,28 +100,98 @@ export class ChatSession {
   }
 
   async connect(executablePath = this.options.executablePath): Promise<void> {
-    if (!['disconnected', 'error'].includes(this.current.phase)) throw new Error('请先关闭已有 Pi 连接。');
+    if (!['disconnected', 'error'].includes(this.current.phase) || this.opening) throw new Error('请先关闭已有 Pi 连接。');
+    await this.launch(executablePath);
+  }
+
+  refreshSessions(): Promise<void> {
+    if (this.historyRequest) return this.historyRequest;
+    const generation = ++this.historyGeneration;
+    this.current.historyLoading = true;
+    this.current.historyError = undefined;
+    this.emit();
+    return this.historyRequest = (async () => {
+      try {
+        const sessions = await listSessions(this.options.vaultPath);
+        if (generation === this.historyGeneration) this.current.sessions = sessions;
+      } catch (error) {
+        if (generation === this.historyGeneration) this.current.historyError = this.safeError(error).message;
+        throw this.safeError(error);
+      } finally {
+        if (generation === this.historyGeneration) {
+          this.historyRequest = undefined;
+          this.current.historyLoading = false;
+          this.emit();
+        }
+      }
+    })();
+  }
+
+  newSession(executablePath = this.options.executablePath): Promise<void> { return this.openSession(undefined, executablePath); }
+  restoreSession(file: string, executablePath = this.options.executablePath): Promise<void> { return this.openSession(file, executablePath); }
+
+  private async openSession(file: string | undefined, executablePath: string | undefined): Promise<void> {
+    const previous = this.state.phase;
+    const previousFile = this.current.sessionFile;
+    if (!['idle', 'disconnected', 'error'].includes(previous) || this.opening) throw new Error('请先停止当前任务并等待空闲，再新建或恢复会话。');
+    const opening = this.opening = Symbol('open-session');
+    this.current.phase = 'switching';
+    this.current.error = undefined;
+    this.emit();
+    let closedOld = false;
+    try {
+      if (file !== undefined) await readSession(this.options.vaultPath, file);
+      if (this.opening !== opening) throw new Error('会话切换已取消。');
+      if (this.connected && this.rpc) {
+        const state = await this.rpc.request('get_state');
+        if (state.isStreaming || state.isCompacting || Number(state.pendingMessageCount) > 0) {
+          this.current.phase = 'running';
+          throw new Error('Pi 仍在运行，请先停止当前任务。');
+        }
+      }
+      if (this.opening !== opening || this.current.phase !== 'switching') throw new Error('会话切换已取消，Pi 不再空闲。');
+      ++this.epoch;
+      await this.rpc?.close();
+      this.connected = false;
+      closedOld = true;
+      if (this.opening !== opening) throw new Error('会话切换已取消。');
+      this.current.contexts = [];
+      this.autoSelectionIds.clear();
+      await this.launch(executablePath, file);
+      if (file === undefined && this.current.sessionFile === previousFile) {
+        const error = new Error('Pi 未创建独立会话，已断开；请检查 Pi 版本后重试。');
+        this.fail(error);
+        await this.rpc?.close();
+        throw error;
+      }
+    } catch (error) {
+      if (this.opening === opening && this.current.phase === 'switching') {
+        this.current.phase = closedOld ? 'error' : previous;
+        this.current.error = this.safeError(error).message;
+      }
+      throw this.safeError(error);
+    } finally {
+      if (this.opening === opening) { this.opening = undefined; this.emit(); }
+    }
+  }
+
+  private async launch(executablePath: string | undefined, resumeFile?: string): Promise<void> {
     const epoch = ++this.epoch;
     const launchAbort = this.launchAbort = new AbortController();
-    this.current = { phase: 'connecting', permissionMode: 'pi-default', entries: [], dialogs: [], contexts: this.current.contexts };
+    this.current = { ...this.current, phase: 'connecting', permissionMode: 'pi-default', entries: [], dialogs: [], sessionFile: undefined, error: undefined };
     this.assistant = undefined;
     this.blocks.clear();
     this.emit();
     let ownedRpc: RpcProcess | undefined;
     try {
       await this.rpc?.close();
-      const cwd = await realpath(this.options.vaultPath);
-      let directory = cwd;
-      for (const part of ['.pi4obsidian', 'sessions']) {
-        directory = join(directory, part);
-        await mkdir(directory).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'EEXIST') throw error; });
-        if ((await lstat(directory)).isSymbolicLink() || !(await lstat(directory)).isDirectory()) throw new Error('Vault 会话目录不能是符号链接或普通文件。');
-      }
-      this.sessionDir = await realpath(directory);
+      const { cwd, directory } = await historyPaths(this.options.vaultPath, true);
+      this.sessionDir = directory;
       const env = await resolveLaunchEnvironment(this.options.env ?? process.env, launchAbort.signal);
       const executable = await findPi(executablePath, env);
       try { await access(this.options.bridgePath, constants.R_OK); }
       catch { throw new Error('缺少 Pi 桥接文件。请将构建产物的全部文件复制到插件目录。'); }
+      if (resumeFile !== undefined) await readSession(this.options.vaultPath, resumeFile);
       if (epoch !== this.epoch) throw new Error('连接已取消。');
       const ready = new Promise<WireRecord>((resolveReady, rejectReady) => {
         this.readyResolve = resolveReady;
@@ -120,7 +201,7 @@ export class ChatSession {
       // Keep an early spawn exception from leaving a separate unhandled readiness rejection.
       void ready.catch(() => {});
       this.rpc = ownedRpc = new RpcProcess({
-        executable, args: ['--mode', 'rpc', '--session-dir', this.sessionDir, '--extension', this.options.bridgePath], cwd, env,
+        executable, args: ['--mode', 'rpc', '--session-dir', this.sessionDir, '--extension', this.options.bridgePath, ...(resumeFile ? ['--session', resumeFile] : [])], cwd, env,
         timeoutMs: this.options.timeoutMs ?? 45_000,
         onEvent: (record) => { if (epoch === this.epoch) this.handleEvent(record); },
         onControl: (record) => {
@@ -140,13 +221,21 @@ export class ChatSession {
       clearTimeout(this.startupTimer);
       if (typeof bridge.version !== 'string' || !/^1\.7\./.test(bridge.version)) throw new Error('当前仅验证 Pi 1.7.x RPC 协议，请使用兼容版本。');
       if (await realpath(String(bridge.cwd)) !== cwd || await realpath(String(bridge.sessionDir)) !== this.sessionDir) throw new Error('Pi 工作目录或历史目录与当前 Vault 不符。');
+      const activityVersion = this.activityVersion;
       const state = await this.rpc.request('get_state');
-      const sessionFile = await this.checkSessionFile(state.sessionFile);
+      const sessionFile = await sessionLocation(this.options.vaultPath, state.sessionFile, resumeFile === undefined);
+      if (resumeFile !== undefined) {
+        if (sessionFile !== resumeFile) throw new Error('Pi 未打开所选会话；已断开，未转向其他历史。');
+        await readSession(this.options.vaultPath, resumeFile);
+        const records = await this.rpc.request('get_entries');
+        if (epoch !== this.epoch) throw new Error('连接已取消。');
+        this.current.entries = [...restoredEntries(records.entries, records.leafId), ...this.current.entries];
+      }
       if (!state.model) throw new Error('Pi 没有可用模型。请先在终端登录并配置模型，再重新连接。');
       if (epoch !== this.epoch) throw new Error('连接已取消。');
       this.current.sessionFile = sessionFile;
       this.connected = true;
-      this.current.phase = state.isStreaming ? 'running' : 'idle';
+      if (activityVersion === this.activityVersion) this.current.phase = state.isStreaming || state.isCompacting ? 'running' : 'idle';
       this.emit();
     } catch (error) {
       if (epoch === this.epoch) this.fail(asError(error));
@@ -177,7 +266,7 @@ export class ChatSession {
 
   /** The latest non-empty editor selection is a sendable snapshot, not a confirmation preview. */
   syncEditorSelection(): void {
-    if (this.preparation || this.current.phase === 'closing') return;
+    if (this.preparation || this.opening || this.current.phase === 'closing') return;
     const source = this.options.contextSource;
     const note = source?.activeNote();
     const selections = note?.selections.filter(({ text }) => text.trim()) ?? [];
@@ -223,6 +312,7 @@ export class ChatSession {
 
   private checkContextEditable(): void {
     if (this.preparation) throw new Error('正在准备上下文；请先停止再修改。');
+    if (this.opening) throw new Error('正在切换会话，请等待连接完成。');
   }
 
   async send(text: string): Promise<void> {
@@ -376,6 +466,10 @@ export class ChatSession {
   close(): Promise<void> {
     if (this.closing) return this.closing;
     ++this.epoch;
+    this.opening = undefined;
+    ++this.historyGeneration;
+    this.historyRequest = undefined;
+    this.current.historyLoading = false;
     this.cancelPreparation();
     this.launchAbort?.abort();
     this.launchAbort = undefined;
@@ -403,13 +497,6 @@ export class ChatSession {
     this.current.dialogs = [];
     this.interruptActivity('连接已关闭，工具结果未确认，请检查实际文件。');
     this.current.phase = 'disconnected'; this.emit();
-  }
-
-  private async checkSessionFile(file: unknown): Promise<string> {
-    if (typeof file !== 'string' || dirname(resolve(file)) !== this.sessionDir) throw new Error('Pi 会话不在当前 Vault 的历史目录内。');
-    try { if ((await lstat(file)).isSymbolicLink()) throw new Error('会话文件不能是符号链接。'); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-    return file;
   }
 
   private addDialog(dialog: ChatDialog, timeout?: number): void {
@@ -444,6 +531,7 @@ export class ChatSession {
     }
     const message = object(record.message);
     if (record.type === 'agent_start') {
+      this.activityVersion++;
       this.current.phase = 'running';
       this.current.error = undefined;
     }
@@ -476,7 +564,7 @@ export class ChatSession {
         if (record.type === 'tool_execution_end') tool.status = record.isError ? 'error' : 'success';
       }
     }
-    if (record.type === 'agent_settled') this.current.phase = 'idle';
+    if (record.type === 'agent_settled') { this.activityVersion++; this.current.phase = 'idle'; }
     this.emit();
   }
 

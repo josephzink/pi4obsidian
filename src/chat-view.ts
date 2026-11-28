@@ -10,7 +10,7 @@ let nextViewId = 0;
 
 export const VIEW_TYPE = 'pi4obsidian-chat';
 const phases: Record<ChatState['phase'], string> = {
-  disconnected: '未连接', connecting: '启动中', idle: '可输入', preparing: '正在准备上下文', running: '运行中', waiting: '等待交互', stopping: '停止中', error: '连接失败', closing: '断开中',
+  disconnected: '未连接', connecting: '启动中', idle: '可输入', preparing: '正在准备上下文', running: '运行中', waiting: '等待交互', stopping: '停止中', error: '连接失败', closing: '断开中', switching: '切换会话中',
 };
 interface EntryElements {
   row: HTMLElement;
@@ -36,6 +36,14 @@ export class ChatView extends ItemView {
   private removeLabelId = '';
   private notePicker?: NoteMention;
   private dialogArea!: HTMLElement;
+  private historyPanel!: HTMLElement;
+  private historyStatus!: HTMLElement;
+  private historyList!: HTMLElement;
+  private historyButton!: HTMLButtonElement;
+  private refreshButton!: HTMLButtonElement;
+  private newSessionButton!: HTMLButtonElement;
+  private sessionTitle!: HTMLElement;
+  private historyKey?: string;
   private entries = new Map<string, EntryElements>();
   private dialogs = new Map<string, HTMLElement>();
   private latest?: ChatState;
@@ -53,6 +61,7 @@ export class ChatView extends ItemView {
     this.closed = false;
     this.localError = undefined;
     this.contextKey = undefined;
+    this.historyKey = undefined;
     this.contextPathCard?.destroy();
     this.contentEl.empty();
     this.contentEl.addClass('pi4obsidian-chat');
@@ -62,6 +71,15 @@ export class ChatView extends ItemView {
     header.createEl('strong', { text: 'Pi' });
     this.status = header.createEl('span', { attr: { role: 'status', 'aria-live': 'polite' } });
     this.connectButton = header.createEl('button', { text: '连接 Pi' });
+    const sessions = this.contentEl.createDiv({ cls: 'pi-chat-session-controls' });
+    this.sessionTitle = sessions.createSpan({ cls: 'pi-chat-session-title', text: '新会话' });
+    this.historyButton = sessions.createEl('button', { text: '会话列表', attr: { type: 'button', 'aria-expanded': 'false' } });
+    this.newSessionButton = sessions.createEl('button', { text: '新建会话', attr: { type: 'button' } });
+    this.historyPanel = this.contentEl.createDiv({ cls: 'pi-chat-history' });
+    this.historyPanel.hidden = true;
+    this.refreshButton = this.historyPanel.createEl('button', { text: '刷新列表', attr: { type: 'button' } });
+    this.historyStatus = this.historyPanel.createDiv({ cls: 'pi-chat-history-status', attr: { role: 'status' } });
+    this.historyList = this.historyPanel.createDiv({ cls: 'pi-chat-history-list' });
     const warning = this.contentEl.createEl('details', { cls: 'pi-chat-warning' });
     warning.createEl('summary', { text: 'Pi 默认权限 · Vault 不是沙箱' });
     warning.createEl('p', { text: '点击连接将使用本机 Pi 配置。Pi 可直接修改文件、执行命令，也可能访问 Vault 之外的内容。此版本尚无只读或逐次确认模式。' });
@@ -97,7 +115,7 @@ export class ChatView extends ItemView {
       this.unsubscribe = this.chat.subscribe((state) => this.update(state));
     } catch (error) {
       this.showError(error);
-      for (const button of [this.connectButton, this.sendButton, this.stopButton]) button.disabled = true;
+      for (const button of [this.connectButton, this.sendButton, this.stopButton, this.historyButton, this.newSessionButton]) button.disabled = true;
       return;
     }
     this.notePicker = new NoteMention(this.composer, inputArea, {
@@ -106,6 +124,16 @@ export class ChatView extends ItemView {
       error: (error) => this.showError(error),
     });
     this.notePicker.setDisabled(this.composer.readOnly);
+    this.historyButton.onclick = () => {
+      this.historyPanel.hidden = !this.historyPanel.hidden;
+      this.historyButton.setAttribute('aria-expanded', String(!this.historyPanel.hidden));
+      if (!this.historyPanel.hidden) this.run(() => this.chat!.refreshSessions());
+    };
+    this.refreshButton.onclick = () => this.run(() => this.chat!.refreshSessions());
+    this.newSessionButton.onclick = () => this.run(async () => {
+      await this.chat!.newSession(this.plugin.piPath || undefined);
+      if (!this.historyPanel.hidden) await this.chat!.refreshSessions();
+    });
     this.connectButton.onclick = () => {
       const chat = this.chat!;
       this.run(() => ['disconnected', 'error'].includes(chat.state.phase) ? chat.connect(this.plugin.piPath || undefined) : chat.close());
@@ -162,10 +190,11 @@ export class ChatView extends ItemView {
     this.connectButton.disabled = state.phase === 'closing';
     this.sendButton.disabled = state.phase !== 'idle';
     this.stopButton.disabled = !['preparing', 'running'].includes(state.phase) && !(state.phase === 'waiting' && state.sessionFile);
-    const contextLocked = ['preparing', 'closing'].includes(state.phase);
+    const contextLocked = ['preparing', 'closing', 'switching'].includes(state.phase);
     this.composer.readOnly = contextLocked;
     this.notePicker?.setDisabled(contextLocked);
     this.renderContexts(state.contexts, contextLocked);
+    this.renderSessions(state);
     for (const [id, element] of this.dialogs) {
       if (!state.dialogs.some((dialog) => dialog.id === id)) { element.remove(); this.dialogs.delete(id); }
     }
@@ -174,6 +203,35 @@ export class ChatView extends ItemView {
       this.renderTimer = undefined;
       if (this.latest && !this.closed) this.renderEntries(this.latest.entries);
     }, 50);
+  }
+
+  private renderSessions(state: ChatState): void {
+    const idle = ['idle', 'disconnected', 'error'].includes(state.phase);
+    this.newSessionButton.disabled = !idle;
+    this.refreshButton.disabled = state.historyLoading === true;
+    const first = state.entries.find((entry) => entry.role === 'user');
+    this.sessionTitle.textContent = state.sessions.find((item) => item.file === state.sessionFile)?.title
+      ?? (first && first.role !== 'tool' ? first.text.replace(/\s+/gu, ' ').slice(0, 48) : '新会话');
+    const key = JSON.stringify([idle, state.historyLoading, state.historyError, state.sessionFile, state.sessions]);
+    if (key === this.historyKey) return;
+    this.historyKey = key;
+    this.historyList.empty();
+    this.historyStatus.textContent = state.historyError ?? (state.historyLoading ? '正在读取当前 Vault 的历史…'
+      : !idle ? '请先停止当前任务并等待空闲，再新建或恢复。'
+        : !state.sessions.length ? '当前 Vault 尚无已保存会话。发送消息后将由 Pi 保存原生 JSONL。' : '选择会话恢复，不会重新执行历史任务。');
+    for (const session of state.sessions) {
+      const row = this.historyList.createDiv({ cls: 'pi-chat-history-row' });
+      const open = row.createEl('button', { cls: 'pi-chat-history-open', attr: { type: 'button' } });
+      open.createSpan({ cls: 'pi-chat-history-name', text: session.title });
+      open.createEl('small', { text: [session.updatedAt ? new Date(session.updatedAt).toLocaleString() : '', session.messageCount !== undefined ? `${session.messageCount} 条记录` : '', session.id?.slice(0, 8)].filter(Boolean).join(' · ') });
+      if (session.file === state.sessionFile) open.setAttribute('aria-current', 'true');
+      open.disabled = !idle || Boolean(session.error) || state.historyLoading === true;
+      if (session.error) row.createDiv({ cls: 'pi-chat-error', text: session.error });
+      open.onclick = () => this.run(async () => {
+        await this.chat!.restoreSession(session.file, this.plugin.piPath || undefined);
+        await this.chat!.refreshSessions();
+      });
+    }
   }
 
   private renderContexts(contexts: ChatState['contexts'], locked: boolean): void {
@@ -220,12 +278,12 @@ export class ChatView extends ItemView {
         this.entries.set(entry.id, element);
       }
       if (entry.role === 'tool') {
-        element.label.textContent = `${entry.name} · ${{ running: '执行中', success: '完成', error: '错误 / 已中断' }[entry.status]}`;
+        element.label.textContent = `${entry.name}${entry.historical ? ' · 历史' : ''} · ${{ running: '执行中', success: '完成', error: '错误 / 已中断' }[entry.status]}`;
         element.args!.textContent = JSON.stringify(entry.args, null, 2) ?? '';
         element.body.addClass('pi-chat-tool-output');
         element.body.textContent = entry.output;
       } else {
-        element.label.textContent = entry.role === 'user' ? '你' : entry.role === 'assistant' ? (entry.pending ? 'Pi · 生成中' : 'Pi') : '提示';
+        element.label.textContent = (entry.role === 'user' ? '你' : entry.role === 'assistant' ? (entry.pending ? 'Pi · 生成中' : 'Pi') : '提示') + (entry.historical ? ' · 历史' : '');
         if (element.rendered !== entry.text) {
           element.rendered = entry.text;
           if (entry.role === 'notice') element.body.textContent = entry.text;

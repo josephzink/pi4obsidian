@@ -56,7 +56,7 @@ describe('显式笔记上下文', () => {
 
   async function receivedPrompts(): Promise<string[]> {
     const history = await readFile(chat.state.sessionFile!, 'utf8');
-    return history.trimEnd().split('\n').map((line) => JSON.parse(line)).filter((row) => row.type === 'message').map((row) => row.message.content);
+    return history.trimEnd().split('\n').map((line) => JSON.parse(line)).filter((row) => row.type === 'message' && row.message.role === 'user').map((row) => row.message.content);
   }
 
   it('用完整路径区分搜索结果；提交最新正文、明确选中的原文，不携带移除或未添加的笔记', async () => {

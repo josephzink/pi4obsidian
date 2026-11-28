@@ -1,16 +1,25 @@
 #!/usr/bin/env node
 // A separate, controllable RPC executable: never loads Pi credentials or a model.
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Socket } from 'node:net';
 import { randomUUID } from 'node:crypto';
 
 const args = process.argv.slice(2);
 const sessionDir = args[args.indexOf('--session-dir') + 1];
-const sessionFile = join(sessionDir, `${randomUUID()}.jsonl`);
+const sessionFile = args.includes('--session') ? args[args.indexOf('--session') + 1] : join(sessionDir, `${randomUUID()}.jsonl`);
+const savedRecords = existsSync(sessionFile) ? readFileSync(sessionFile, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : [];
+const sessionId = savedRecords[0]?.id ?? randomUUID();
+let leafId = savedRecords.at(-1)?.type === 'session' ? null : savedRecords.at(-1)?.id ?? null;
+const persist = (entry) => {
+  const row = { ...entry, id: randomUUID(), parentId: leafId, timestamp: new Date().toISOString() };
+  appendFileSync(sessionFile, JSON.stringify(row) + '\n');
+  leafId = row.id;
+  savedRecords.push(row);
+};
 const control = new Socket({ fd: 3, readable: true, writable: true });
 const text = '你好 🌱\u2028第二行\u2029[[日常笔记]]';
-let saved = false;
+let saved = savedRecords.length > 0;
 let busy = false;
 let cleared = false;
 const dialogs = new Map();
@@ -35,7 +44,9 @@ process.stdin.on('end', () => {
 
 function handle(command) {
   if (command.type === 'get_state') {
-    reply(command, { sessionFile: process.env.FAKE_PI_SESSION === 'outside' ? join(process.cwd(), 'other-session.jsonl') : sessionFile, sessionId: 'fixture-session', model: { provider: 'fixture', id: 'offline' }, isStreaming: busy });
+    reply(command, { sessionFile: process.env.FAKE_PI_SESSION === 'outside' ? join(process.cwd(), 'other-session.jsonl') : sessionFile, sessionId, model: { provider: 'fixture', id: 'offline' }, isStreaming: busy });
+  } else if (command.type === 'get_entries') {
+    reply(command, { entries: savedRecords.filter((row) => row.type !== 'session'), leafId });
   } else if (command.type === 'prompt') {
     if (command.message === 'invalid-json') { process.stdout.write('not json\n'); return; }
     if (command.message === 'exit') { process.exit(17); }
@@ -51,10 +62,12 @@ function handle(command) {
       return;
     }
     if (!saved) {
-      appendFileSync(sessionFile, JSON.stringify({ type: 'session', version: 3, id: 'fixture-session', timestamp: new Date().toISOString(), cwd: process.cwd() }) + '\n');
+      const header = { type: 'session', version: 3, id: sessionId, timestamp: new Date().toISOString(), cwd: process.cwd() };
+      appendFileSync(sessionFile, JSON.stringify(header) + '\n');
+      savedRecords.push(header);
       saved = true;
     }
-    appendFileSync(sessionFile, JSON.stringify({ type: 'message', id: randomUUID(), parentId: null, message: { role: 'user', content: command.message } }) + '\n');
+    persist({ type: 'message', message: { role: 'user', content: command.message } });
     reply(command, { disposition: 'started' });
     emit({ type: 'agent_start' });
     if (command.message === 'hold' || command.message === 'hold-exit') {
@@ -72,6 +85,7 @@ function handle(command) {
     process.stdout.write(bytes.subarray(0, split));
     setTimeout(() => {
       process.stdout.write(bytes.subarray(split));
+      persist({ type: 'message', message: { role: 'assistant', content: [{ type: 'text', text }], stopReason: 'stop' } });
       emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text }], stopReason: 'stop' } });
       emit({ type: 'agent_end', messages: [], willRetry: false });
       emit({ type: 'agent_settled', aborted: false });

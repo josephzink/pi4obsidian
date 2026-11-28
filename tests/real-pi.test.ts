@@ -15,6 +15,7 @@ let bridgePath: string;
 let chat: ChatSession;
 let bridgeBuildDir: string;
 let server: Server;
+let modelRequests: number;
 
 beforeAll(async () => {
   bridgeBuildDir = await mkdtemp(join(tmpdir(), 'pi4obsidian-bridge-'));
@@ -27,9 +28,11 @@ beforeEach(async () => {
   agentDir = join(root, 'agent');
   await mkdir(join(vault, '.pi', 'extensions'), { recursive: true });
   await mkdir(agentDir);
+  modelRequests = 0;
   server = createServer((request, response) => {
     request.resume();
     request.on('end', () => {
+      modelRequests++;
       response.writeHead(200, { 'Content-Type': 'text/event-stream' });
       response.write(`data: ${JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 0, model: 'offline', choices: [{ index: 0, delta: { role: 'assistant', content: '本地协议夹具回复' }, finish_reason: null }] })}\n\n`);
       response.write(`data: ${JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 0, model: 'offline', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`);
@@ -156,6 +159,34 @@ it('真实 Pi 通过本地 SSE 夹具完成首轮对话，并将附加上下文�
   expect(JSON.parse(prompt.slice(prompt.indexOf('\n[')))).toEqual([
     { kind: 'note', path: '夹具.md', text: '整理素材 🌱\n第二行' }, { kind: 'directory', path: '材料' },
   ]);
+  await expect(access(join(agentDir, 'sessions'))).rejects.toThrow();
+});
+
+it('真实 Pi 新建和恢复当前 Vault 的原生会话，恢复不触发模型请求或改写历史，续聊追加原文件', async () => {
+  await writeFile(join(agentDir, 'trust.json'), JSON.stringify({ [vault]: false }));
+  await chat.connect();
+  await chat.send('真实 Pi 历史任务');
+  await vi.waitFor(() => expect(chat.state.phase).toBe('idle'), { timeout: 8_000 });
+  const file = chat.state.sessionFile!;
+  const before = await readFile(file, 'utf8');
+  expect(modelRequests).toBe(1);
+  await chat.newSession();
+  expect(chat.state.sessionFile).not.toBe(file);
+  await chat.refreshSessions();
+  expect(chat.state.sessions.find((row) => row.file === file)?.error).toBeUndefined();
+  await chat.restoreSession(file);
+  expect(chat.state.phase).toBe('idle');
+  expect(chat.state.permissionMode).toBe('pi-default');
+  expect(chat.state.entries).toEqual(expect.arrayContaining([
+    expect.objectContaining({ role: 'user', text: '真实 Pi 历史任务', historical: true }),
+    expect.objectContaining({ role: 'assistant', text: '本地协议夹具回复', historical: true }),
+  ]));
+  expect(await readFile(file, 'utf8')).toBe(before);
+  expect(modelRequests).toBe(1);
+  await chat.send('接着处理');
+  await vi.waitFor(() => expect(chat.state.phase).toBe('idle'), { timeout: 8_000 });
+  expect(await readFile(file, 'utf8')).toContain('接着处理');
+  expect(modelRequests).toBe(2);
   await expect(access(join(agentDir, 'sessions'))).rejects.toThrow();
 });
 
