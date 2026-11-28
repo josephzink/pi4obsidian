@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { access, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { WorkspaceLeaf } from 'obsidian';
@@ -8,16 +8,23 @@ import type PiPlugin from '../src/main';
 import { ChatView } from '../src/chat-view';
 import { ChatSession } from '../src/chat-session';
 import { installDomHelpers } from './fixtures/obsidian-ui';
+import { checkVaultDirectory, readVaultNote, type NoteSelection } from '../src/note-context';
 
 let vault: string;
 let chat: ChatSession;
 let view: ChatView;
 let root: HTMLElement;
+let active: NoteSelection | undefined;
 beforeEach(async () => {
   installDomHelpers();
   vault = await realpath(await mkdtemp(join(tmpdir(), 'pi4obsidian-history-ui-')));
   const fixture = resolve('tests/fixtures/fake-pi.mjs');
-  chat = new ChatSession({ vaultPath: vault, bridgePath: fixture, executablePath: fixture, env: { PATH: process.env.PATH, HOME: vault } });
+  active = undefined;
+  chat = new ChatSession({ vaultPath: vault, bridgePath: fixture, executablePath: fixture, env: { PATH: process.env.PATH, HOME: vault }, contextSource: {
+    listNotes: () => ['资料/PI 测试文章.md'], listDirectories: () => ['资料'], activeNote: () => active,
+    readNote: (path, kind) => readVaultNote(vault, path, kind),
+    checkDirectory: (path) => checkVaultDirectory(vault, path),
+  } });
   const plugin = { acquire: () => chat, release: () => chat.close() } as unknown as PiPlugin;
   view = new ChatView({ app: {} } as unknown as WorkspaceLeaf, plugin);
   await view.onOpen();
@@ -63,6 +70,51 @@ it('会话列表有空态和坏记录提示；点击恢复显示历史，之后�
   await vi.waitFor(() => expect(chat.state.phase).toBe('idle'));
   expect(chat.state.sessionFile).not.toBe(file);
   await vi.waitFor(() => expect(root.querySelector('.pi-chat-log')?.textContent).toBe(''));
+});
+
+it('文件、目录和选区发送后断开恢复，仍显示任务正文与附加上下文，不把 JSON 协议串渲染为正文', async () => {
+  await mkdir(join(vault, '资料'));
+  await writeFile(join(vault, '资料/PI 测试文章.md'), 'Hellllllo 🌱\n第二行原文');
+  button('连接 Pi（默认权限）').click();
+  await vi.waitFor(() => expect(chat.state.phase).toBe('idle'));
+  const input = root.querySelector<HTMLTextAreaElement>('.pi-chat-composer textarea')!;
+  for (const path of ['资料/PI 测试文章.md', '资料/']) {
+    input.value = `@${path}`;
+    input.setSelectionRange(input.value.length, input.value.length);
+    input.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    Array.from(root.querySelectorAll<HTMLButtonElement>('[role=option]')).find((option) => option.textContent === path)!.click();
+  }
+  active = { path: '资料/PI 测试文章.md', selections: [{ lines: '2', text: '第二行原文' }] };
+  chat.syncEditorSelection();
+  input.value = '读一下';
+  root.querySelector('form.pi-chat-composer')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  await vi.waitFor(() => expect(chat.state.phase).toBe('idle'));
+  await vi.waitFor(() => expect(root.querySelector('.pi-chat-user')).not.toBeNull());
+  const live = root.querySelector('.pi-chat-user')!;
+  const body = live.lastElementChild!.textContent;
+  const contextMarkup = live.querySelector('details.pi-chat-sent-context')!.innerHTML;
+  expect(body?.trim()).toBe('读一下');
+  const file = chat.state.sessionFile!;
+  const before = await readFile(file, 'utf8');
+  button('会话列表').click();
+  await vi.waitFor(() => expect(chat.state.sessions).toHaveLength(1));
+  button('断开').click();
+  await vi.waitFor(() => expect(chat.state.phase).toBe('disconnected'));
+  root.querySelector<HTMLButtonElement>('.pi-chat-history-open')!.click();
+  await vi.waitFor(() => expect(chat.state.phase).toBe('idle'));
+  await vi.waitFor(() => expect(root.querySelector('.pi-chat-user > strong')?.textContent).toContain('历史'));
+  const restored = root.querySelector('.pi-chat-user')!;
+  expect(restored.lastElementChild!.textContent).toBe(body);
+  expect(restored.querySelector('details.pi-chat-sent-context')?.innerHTML).toBe(contextMarkup);
+  expect(restored.textContent).not.toContain('用户附加的上下文');
+  expect(restored.textContent).not.toContain('"kind"');
+  expect(restored.textContent).not.toContain('Hellllllo');
+  expect(await readFile(file, 'utf8')).toBe(before);
+  expect(chat.state.contexts).toEqual([]);
+  await chat.send('继续');
+  await vi.waitFor(() => expect(chat.state.phase).toBe('idle'));
+  const users = (await readFile(file, 'utf8')).trim().split('\n').map((line) => JSON.parse(line)).filter((row) => row.message?.role === 'user');
+  expect(users.at(-1).message.content).toBe('继续');
 });
 
 it('运行中禁用新建和恢复，用户点击停止后才重新开放切换', async () => {

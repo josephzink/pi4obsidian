@@ -159,6 +159,17 @@ it('真实 Pi 通过本地 SSE 夹具完成首轮对话，并将附加上下文�
   expect(JSON.parse(prompt.slice(prompt.indexOf('\n[')))).toEqual([
     { kind: 'note', path: '夹具.md', text: '整理素材 🌱\n第二行' }, { kind: 'directory', path: '材料' },
   ]);
+  const file = chat.state.sessionFile!;
+  const beforeRestore = await readFile(file, 'utf8');
+  const requests = modelRequests;
+  await chat.close();
+  await chat.restoreSession(file);
+  expect(chat.state.entries).toEqual(expect.arrayContaining([expect.objectContaining({
+    role: 'user', text: '请整理这段测试笔记', historical: true,
+    contexts: [{ kind: 'note', path: '夹具.md' }, { kind: 'directory', path: '材料' }],
+  })]));
+  expect(await readFile(file, 'utf8')).toBe(beforeRestore);
+  expect(modelRequests).toBe(requests);
   await expect(access(join(agentDir, 'sessions'))).rejects.toThrow();
 });
 

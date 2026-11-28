@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { TextDecoder } from 'node:util';
 import { object, type WireRecord } from './rpc-process';
 import type { ChatEntry, ToolActivity } from './chat-session';
+import { displayContextPrompt } from './context-prompt';
 
 export interface SessionSummary {
   file: string;
@@ -111,7 +112,7 @@ export async function readSession(vault: string, file: string): Promise<{ summar
     const entries = validateRecords(rows, cwd);
     const firstUser = entries.find((row) => row.type === 'message' && object(row.message).role === 'user');
     const name = [...entries].reverse().find((row) => row.type === 'session_info' && typeof row.name === 'string' && row.name.trim())?.name;
-    const title = (typeof name === 'string' ? name : textContent(object(firstUser?.message).content)).replace(/\s+/gu, ' ').trim().slice(0, 100) || '未命名会话';
+    const title = (typeof name === 'string' ? name : displayContextPrompt(textContent(object(firstUser?.message).content)).text).replace(/\s+/gu, ' ').trim().slice(0, 100) || '未命名会话';
     return { entries, summary: { file, id: String(object(rows[0]).id), title, updatedAt: after.mtime.toISOString(), messageCount: entries.filter((row) => row.type === 'message').length, error: undefined } };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EACCES') throw new Error('会话不可读，请检查文件权限。');
@@ -151,7 +152,8 @@ export function restoredEntries(records: unknown, leafId: unknown): ChatEntry[] 
     const message = object(row.message);
     if (row.type === 'message' && ['user', 'assistant'].includes(String(message.role))) {
       const text = textContent(message.content);
-      if (text || message.role === 'user') result.push({ id: key, role: message.role as 'user' | 'assistant', text, historical: true });
+      const display = message.role === 'user' ? displayContextPrompt(text) : { text };
+      if (text || message.role === 'user') result.push({ id: key, role: message.role as 'user' | 'assistant', ...display, historical: true });
       if (message.role === 'assistant' && Array.isArray(message.content)) for (const value of message.content) {
         const block = object(value);
         if (block.type !== 'toolCall' || typeof block.id !== 'string') continue;

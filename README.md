@@ -74,6 +74,7 @@ pi-bridge.mjs
 
 - 点击 **会话列表** 查看当前 Vault 已保存的 JSONL；可刷新列表，按名称/首条任务、修改时间、记录数和短 ID 辨认。列表不会读取终端 Pi 的默认历史。
 - 点击 **新建会话** 开始独立对话，或点击有效历史直接连接 Pi 并恢复。恢复展示 Pi 当前分支的既有对话与工具，标记为 **历史**，不会重发旧任务；之后发送新任务才继续执行。
+- 带文件、目录或选区的历史消息仍按「任务正文 + 附加上下文」显示，不把插件的 JSON 封装铺进正文。兼容早期插件记录，只读还原显示，不改写原始 JSONL，也不把旧附件自动加到新任务；无法识别的格式保留原文。
 - 新建与恢复只在空闲、未连接或错误状态开放。运行中、准备材料、等待交互时先点击 **停止** 并等待结束。切换会关闭旧进程，再以 Vault 专用目录启动唯一的新进程；成功后清空旧附件，每次均从 Pi 默认权限开始。
 - 尚未由 Pi 落盘的空会话不出现在列表中。损坏、不可读或不支持的记录有独立提示，不妨碍正常记录；失效项可刷新后重新选择，不会被插件修复、删除或覆盖。
 - 当前恢复支持 Pi 原生 JSONL 版本 **3**、单文件最多 **64 MiB**，RPC 仍受有界记录大小限制。不迁移旧格式，不保证移动 Vault 或跨设备恢复；cwd 不匹配会拒绝，不自动改写历史或转用本机默认目录。
@@ -111,7 +112,7 @@ PI4OBSIDIAN_TEST_PI="$(command -v pi)" npm test -- tests/real-pi.test.ts
 
 ## 实现说明
 
-主要入口为 `src/chat-session.ts`：连接、管理草稿上下文、发送、停止、响应交互、关闭，以及可观察会话状态。`src/obsidian-context.ts` 适配 Markdown 编辑器与 Vault 清单，`src/note-context.ts` 校验并读取笔记。`src/note-mention.ts` 提供输入框旁的笔记/目录选择，`src/context-path-card.ts` 提供标签上方的路径卡片（挂载到当前窗口 body，避免滚动容器裁切）；自动选区由 Obsidian 的 CodeMirror 更新事件驱动，不轮询笔记。CodeMirror 使用 Obsidian 提供的运行时，不打包另一份编辑器。视图只调用用户操作入口。`src/session-history.ts` 只在 Vault 专用范围内只读校验/列举原生 JSONL，并将 Pi 报告的当前分支转为历史展示；不另建会话格式。`src/rpc-process.ts` 负责子进程、严格 JSONL、请求关联、超时与有序关闭。
+主要入口为 `src/chat-session.ts`：连接、管理草稿上下文、发送、停止、响应交互、关闭，以及可观察会话状态。`src/obsidian-context.ts` 适配 Markdown 编辑器与 Vault 清单，`src/note-context.ts` 校验并读取笔记。`src/note-mention.ts` 提供输入框旁的笔记/目录选择，`src/context-path-card.ts` 提供标签上方的路径卡片（挂载到当前窗口 body，避免滚动容器裁切）；自动选区由 Obsidian 的 CodeMirror 更新事件驱动，不轮询笔记。CodeMirror 使用 Obsidian 提供的运行时，不打包另一份编辑器。视图只调用用户操作入口。`src/session-history.ts` 只在 Vault 专用范围内只读校验/列举原生 JSONL，并将 Pi 报告的当前分支转为历史展示；`src/context-prompt.ts` 共享 RPC 上下文封装和显示解包规则，避免发送与恢复样式不一致，不另建会话格式。`src/rpc-process.ts` 负责子进程、严格 JSONL、请求关联、超时与有序关闭。
 
 `pi-bridge.mjs` 是由用户 Pi 加载的小扩展。Pi 1.7 的首次启动信任判断发生在 RPC UI 就绪之前，因此桥接使用独立继承的双向描述符交换信任请求和就绪信息，不读取 Pi 正常 stdin，不伪造默认批准；后续扩展对话仍使用标准 RPC 协议。自定义 Pi 包装程序需要保留继承的描述符，不能吞掉它或向标准输出写入非协议内容。
 
