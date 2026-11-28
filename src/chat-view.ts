@@ -1,11 +1,12 @@
-import { ItemView, type WorkspaceLeaf } from 'obsidian';
+import { ItemView, SuggestModal, type App, type WorkspaceLeaf } from 'obsidian';
 import { renderChatMarkdown } from './markdown';
 import { ChatSession, type ChatDialog, type ChatEntry, type ChatState, type DialogAnswer } from './chat-session';
 import type PiPlugin from './main';
+import { contextLabel } from './note-context';
 
 export const VIEW_TYPE = 'pi4obsidian-chat';
 const phases: Record<ChatState['phase'], string> = {
-  disconnected: '未连接', connecting: '启动中', idle: '可输入', running: '运行中', waiting: '等待交互', stopping: '停止中', error: '连接失败', closing: '断开中',
+  disconnected: '未连接', connecting: '启动中', idle: '可输入', preparing: '正在准备上下文', running: '运行中', waiting: '等待交互', stopping: '停止中', error: '连接失败', closing: '断开中',
 };
 interface EntryElements {
   row: HTMLElement;
@@ -25,6 +26,10 @@ export class ChatView extends ItemView {
   private sendButton!: HTMLButtonElement;
   private stopButton!: HTMLButtonElement;
   private composer!: HTMLTextAreaElement;
+  private contextList!: HTMLElement;
+  private contextButtons: HTMLButtonElement[] = [];
+  private contextKey?: string;
+  private notePicker?: NotePicker;
   private dialogArea!: HTMLElement;
   private entries = new Map<string, EntryElements>();
   private dialogs = new Map<string, HTMLElement>();
@@ -41,6 +46,7 @@ export class ChatView extends ItemView {
 
   async onOpen(): Promise<void> {
     this.closed = false;
+    this.contextKey = undefined;
     this.contentEl.empty();
     this.contentEl.addClass('pi4obsidian-chat');
     const header = this.contentEl.createDiv({ cls: 'pi-chat-header' });
@@ -65,14 +71,34 @@ export class ChatView extends ItemView {
     };
     this.dialogArea = this.contentEl.createDiv({ cls: 'pi-chat-dialogs' });
     const form = this.contentEl.createEl('form', { cls: 'pi-chat-composer' });
-    this.composer = form.createEl('textarea', { attr: { rows: '4', placeholder: '向 Pi 下达任务…（⌘ / Ctrl + Enter 发送）', 'aria-label': '任务内容' } });
+    this.composer = form.createEl('textarea', { attr: { rows: '4', placeholder: '向 Pi 下达任务…（@ 选笔记，⌘ / Ctrl + Enter 发送）', 'aria-label': '任务内容' } });
+    const contextActions = form.createDiv({ cls: 'pi-chat-context-actions', attr: { role: 'group', 'aria-label': '添加笔记上下文' } });
+    const currentNote = contextActions.createEl('button', { text: '添加当前笔记', attr: { type: 'button' } });
+    const selection = contextActions.createEl('button', { text: '添加选区', attr: { type: 'button' } });
+    const pickNote = contextActions.createEl('button', { text: '@笔记', attr: { type: 'button', 'aria-label': '搜索并添加 Vault 笔记' } });
+    this.contextButtons = [currentNote, selection, pickNote];
+    this.contextList = form.createDiv({ cls: 'pi-chat-context', attr: { role: 'group', 'aria-label': '已添加的笔记上下文' } });
     const actions = form.createDiv({ cls: 'pi-chat-actions' });
     this.stopButton = actions.createEl('button', { text: '停止', attr: { type: 'button' } });
     this.sendButton = actions.createEl('button', { text: '发送', cls: 'mod-cta', attr: { type: 'submit' } });
     try {
       this.chat = this.plugin.acquire(this);
       this.unsubscribe = this.chat.subscribe((state) => this.update(state));
-    } catch (error) { this.showError(error); this.connectButton.disabled = true; this.sendButton.disabled = true; return; }
+    } catch (error) {
+      this.showError(error);
+      for (const button of [this.connectButton, this.sendButton, this.stopButton, ...this.contextButtons]) button.disabled = true;
+      return;
+    }
+    currentNote.onclick = () => this.run(async () => this.chat!.addCurrentNote());
+    selection.onclick = () => this.run(async () => this.chat!.addSelection());
+    pickNote.onclick = () => this.openNotePicker();
+    this.composer.oninput = (event) => {
+      const input = event as InputEvent;
+      if (input.isComposing || input.inputType !== 'insertText' || input.data !== '@') return;
+      const value = this.composer.value;
+      const start = this.composer.selectionStart - 1;
+      if (start >= 0 && (start === 0 || /\s/u.test(value[start - 1]!))) this.openNotePicker({ value, start });
+    };
     this.connectButton.onclick = () => {
       const chat = this.chat!;
       this.run(() => ['disconnected', 'error'].includes(chat.state.phase) ? chat.connect(this.plugin.piPath || undefined) : chat.close());
@@ -86,6 +112,7 @@ export class ChatView extends ItemView {
 
   async onClose(): Promise<void> {
     this.closed = true;
+    this.notePicker?.close();
     this.unsubscribe?.();
     clearTimeout(this.renderTimer);
     this.entries.clear();
@@ -95,12 +122,26 @@ export class ChatView extends ItemView {
 
   private submit(): void {
     if (this.chat?.state.phase !== 'idle' || !this.composer.value.trim()) return;
-    const value = this.composer.value;
-    this.composer.value = '';
+    const composer = this.composer;
+    const value = composer.value;
+    composer.value = '';
     this.run(async () => {
       try { await this.chat!.send(value); }
-      catch (error) { if (!this.closed && !this.composer.value) this.composer.value = value; throw error; }
+      catch (error) { if (!this.closed && this.composer === composer && !composer.value) composer.value = value; throw error; }
     });
+  }
+
+  private openNotePicker(trigger?: { value: string; start: number }): void {
+    const chat = this.chat;
+    if (!chat || this.notePicker || ['preparing', 'closing'].includes(chat.state.phase)) return;
+    this.notePicker = new NotePicker(this.app, chat, (path) => {
+      if (this.closed) return;
+      this.run(async () => {
+        chat.addNote(path);
+        if (trigger && this.composer.value === trigger.value) this.composer.setRangeText('', trigger.start, trigger.start + 1, 'end');
+      });
+    }, () => { this.notePicker = undefined; });
+    this.notePicker.open();
   }
 
   private run(action: () => Promise<void>): void {
@@ -121,7 +162,11 @@ export class ChatView extends ItemView {
     this.connectButton.textContent = ['disconnected', 'error'].includes(state.phase) ? '连接 Pi（默认权限）' : '断开';
     this.connectButton.disabled = state.phase === 'closing';
     this.sendButton.disabled = state.phase !== 'idle';
-    this.stopButton.disabled = state.phase !== 'running' && !(state.phase === 'waiting' && state.sessionFile);
+    this.stopButton.disabled = !['preparing', 'running'].includes(state.phase) && !(state.phase === 'waiting' && state.sessionFile);
+    const contextLocked = ['preparing', 'closing'].includes(state.phase);
+    this.composer.readOnly = contextLocked;
+    for (const button of this.contextButtons) button.disabled = contextLocked;
+    this.renderContexts(state.contexts, contextLocked);
     for (const [id, element] of this.dialogs) {
       if (!state.dialogs.some((dialog) => dialog.id === id)) { element.remove(); this.dialogs.delete(id); }
     }
@@ -130,6 +175,27 @@ export class ChatView extends ItemView {
       this.renderTimer = undefined;
       if (this.latest && !this.closed) this.renderEntries(this.latest.entries);
     }, 50);
+  }
+
+  private renderContexts(contexts: ChatState['contexts'], locked: boolean): void {
+    const key = `${locked}:${contexts.map(({ id }) => id).join(',')}`;
+    if (key === this.contextKey) return;
+    this.contextKey = key;
+    this.contextList.empty();
+    if (!contexts.length) return;
+    this.contextList.createDiv({ cls: 'pi-chat-context-help', text: '正文在发送时读取；选区保留添加时的原文。' });
+    for (const item of contexts) {
+      const row = this.contextList.createDiv({ cls: 'pi-chat-context-row' });
+      const label = contextLabel(item);
+      if (item.kind === 'selection') {
+        const details = row.createEl('details');
+        details.createEl('summary', { text: label });
+        details.createEl('pre', { text: item.text });
+      } else row.createSpan({ text: label });
+      const remove = row.createEl('button', { text: '移除', attr: { type: 'button', 'aria-label': `移除 ${label}` } });
+      remove.disabled = locked;
+      remove.onclick = () => this.run(async () => this.chat!.removeContext(item.id));
+    }
   }
 
   private renderEntries(entries: ChatEntry[]): void {
@@ -144,6 +210,12 @@ export class ChatView extends ItemView {
         const row = this.log.createEl(entry.role === 'tool' ? 'details' : 'article', { cls: `pi-chat-entry pi-chat-${entry.role}` });
         const label = row.createEl(entry.role === 'tool' ? 'summary' : 'strong');
         const args = entry.role === 'tool' ? row.createEl('pre', { cls: 'pi-chat-tool-args' }) : undefined;
+        if (entry.role === 'user' && entry.contexts?.length) {
+          const materials = row.createEl('details', { cls: 'pi-chat-sent-context' });
+          materials.createEl('summary', { text: `附加上下文（${entry.contexts.length} 项）` });
+          const list = materials.createEl('ul');
+          for (const item of entry.contexts) list.createEl('li', { text: contextLabel(item) });
+        }
         const body = row.createDiv();
         element = { row, label, body, args };
         this.entries.set(entry.id, element);
@@ -200,4 +272,16 @@ export class ChatView extends ItemView {
     form.onkeydown = (event) => { if (event.key === 'Escape') { event.preventDefault(); finish({ cancelled: true }); } };
     field?.focus();
   }
+}
+
+class NotePicker extends SuggestModal<string> {
+  constructor(app: App, private readonly chat: ChatSession, private readonly choose: (path: string) => void, private readonly closed: () => void) {
+    super(app);
+    this.setPlaceholder('搜索 Vault 笔记名称或路径…');
+    this.emptyStateText = '没有匹配的 Markdown 笔记';
+  }
+  getSuggestions(query: string): string[] { return this.chat.searchNotes(query); }
+  renderSuggestion(path: string, el: HTMLElement): void { el.createDiv({ text: path }); }
+  onChooseSuggestion(path: string): void { this.choose(path); }
+  onClose(): void { super.onClose(); this.closed(); }
 }

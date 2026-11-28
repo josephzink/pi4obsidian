@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { access, mkdir, mkdtemp, readFile, realpath, rm, symlink } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ChatSession, type ChatOptions } from '../src/chat-session';
+import { readVaultNote, type ContextSource } from '../src/note-context';
 
 let vault: string;
 let chat: ChatSession;
@@ -24,6 +25,130 @@ function createChat(extra: Partial<ChatOptions> = {}): ChatSession {
 afterEach(async () => {
   await chat?.close();
   await rm(vault, { recursive: true, force: true });
+});
+
+describe('显式笔记上下文', () => {
+  let paths: string[];
+  let active: ReturnType<ContextSource['activeNote']>;
+  let buffers: Map<string, string>;
+  let source: ContextSource;
+
+  beforeEach(async () => {
+    paths = ['甲/同名.md', '乙/同名.md', '不发送.md'];
+    for (const path of paths) {
+      const fullPath = join(vault, path);
+      await mkdir(join(fullPath, '..'), { recursive: true });
+      await writeFile(fullPath, `磁盘原文：${path}`);
+    }
+    active = undefined;
+    buffers = new Map();
+    source = {
+      listNotes: () => paths,
+      activeNote: () => active,
+      readNote: (path, kind) => readVaultNote(vault, path, kind, buffers.get(path)),
+    };
+    chat = createChat({ contextSource: source });
+  });
+
+  async function receivedPrompts(): Promise<string[]> {
+    const history = await readFile(chat.state.sessionFile!, 'utf8');
+    return history.trimEnd().split('\n').map((line) => JSON.parse(line)).filter((row) => row.type === 'message').map((row) => row.message.content);
+  }
+
+  it('用完整路径区分搜索结果；提交最新正文、明确选中的原文，不携带移除或未添加的笔记', async () => {
+    await chat.connect();
+    expect(chat.searchNotes('同名')).toEqual(['乙/同名.md', '甲/同名.md']);
+    expect(chat.searchNotes('乙 同名')).toEqual(['乙/同名.md']);
+    active = { path: paths[0]!, selections: [{ lines: '2–3', text: '原选区 🌱\n```' }] };
+    chat.addCurrentNote();
+    chat.addSelection();
+    chat.addNote(paths[1]!);
+    chat.addNote(paths[2]!);
+    chat.removeContext(chat.state.contexts.find((item) => item.path === paths[2])!.id);
+    expect(chat.state.contexts.map(({ kind, path }) => [kind, path])).toEqual([
+      ['note', paths[0]], ['selection', paths[0]], ['note', paths[1]],
+    ]);
+    active = { path: paths[2]!, selections: [] };
+    buffers.set(paths[0]!, '未保存的新正文');
+    await writeFile(join(vault, paths[1]!), '发送前已修改');
+    await chat.send('请比较两篇笔记');
+    buffers.set(paths[0]!, '发送后再次修改');
+    await vi.waitFor(() => expect(chat.state.phase).toBe('idle'));
+    expect(chat.state.contexts).toEqual([]);
+    await chat.send('这次不带上下文');
+    const [withContext, plain] = await receivedPrompts();
+    expect(withContext).toContain('请比较两篇笔记');
+    expect(JSON.parse(withContext!.slice(withContext!.indexOf('\n[')))).toEqual([
+      { kind: 'note', path: paths[0], text: '未保存的新正文' },
+      { kind: 'selection', path: paths[0], lines: '2–3', text: '原选区 🌱\n```' },
+      { kind: 'note', path: paths[1], text: '发送前已修改' },
+    ]);
+    expect(plain).toBe('这次不带上下文');
+    expect(await readFile(join(vault, paths[0]!), 'utf8')).toBe(`磁盘原文：${paths[0]}`);
+  });
+
+  it('报告无当前笔记、空选区和不在当前 Vault 清单中的路径', () => {
+    expect(() => chat.addCurrentNote()).toThrow('当前笔记');
+    active = { path: paths[0]!, selections: [{ lines: '1', text: '  ' }] };
+    expect(() => chat.addSelection()).toThrow('选区');
+    expect(() => chat.addNote('../other.md')).toThrow('当前 Vault');
+    expect(chat.state.contexts).toEqual([]);
+  });
+
+  it.each(['missing', 'linked', 'directory'])('材料不可读（%s）时不发送残缺任务，保留上下文供移除', async (mode) => {
+    await chat.connect();
+    for (const path of paths.slice(0, 2)) chat.addNote(path);
+    const changed = join(vault, paths[1]!);
+    await rm(changed);
+    if (mode === 'linked') await symlink(join(vault, paths[2]!), changed);
+    if (mode === 'directory') await mkdir(changed);
+    await expect(chat.send('不得发送')).rejects.toThrow('乙/同名.md');
+    await expect(access(chat.state.sessionFile!)).rejects.toThrow();
+    expect(chat.state.phase).toBe('idle');
+    expect(chat.state.contexts).toHaveLength(2);
+    chat.removeContext(chat.state.contexts[1]!.id);
+    await chat.send('移除后重试');
+    expect(await receivedPrompts()).toEqual([expect.stringContaining('移除后重试')]);
+  });
+
+  it('即使有内存选区，越界的目录链接也不能作为来源', async () => {
+    const other = await mkdtemp(join(tmpdir(), 'pi4obsidian-other-vault-'));
+    try {
+      await writeFile(join(other, '外部.md'), '不能发送');
+      await symlink(other, join(vault, '链接'));
+      const path = '链接/外部.md';
+      paths.push(path);
+      active = { path, selections: [{ lines: '1', text: '不能发送' }] };
+      chat.addSelection();
+      await chat.connect();
+      await expect(chat.send('不能提交')).rejects.toThrow(path);
+      await expect(access(chat.state.sessionFile!)).rejects.toThrow();
+    } finally { await rm(other, { recursive: true, force: true }); }
+  });
+
+  it('不把上下文当成 Pi 扩展命令的参数', async () => {
+    await chat.connect();
+    chat.addNote(paths[0]!);
+    await expect(chat.send('/fixture-command 参数')).rejects.toThrow('请先移除上下文');
+    expect(chat.state.contexts).toHaveLength(1);
+    await expect(access(chat.state.sessionFile!)).rejects.toThrow();
+  });
+
+  it('准备期间禁止重复提交，停止后不会补发旧任务', async () => {
+    let finish!: (text: string) => void;
+    source.readNote = () => new Promise((resolve) => { finish = resolve; });
+    await chat.connect();
+    chat.addNote(paths[0]!);
+    const sending = chat.send('尚未提交');
+    expect(chat.state.phase).toBe('preparing');
+    await expect(chat.send('重复提交')).rejects.toThrow('空闲');
+    expect(() => chat.removeContext(chat.state.contexts[0]!.id)).toThrow('先停止');
+    await chat.stop();
+    await expect(sending).rejects.toThrow('未发送');
+    finish('迟来的读取');
+    await expect(access(chat.state.sessionFile!)).rejects.toThrow();
+    expect(chat.state.contexts).toHaveLength(1);
+  });
 });
 
 describe('Pi Agent 首轮会话', () => {

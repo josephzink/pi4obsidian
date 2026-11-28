@@ -18,6 +18,14 @@
 .pi-chat-composer textarea, .pi-chat-dialog textarea, .pi-chat-dialog input[type=text], .pi-chat-dialog select { width: 100%; }
 .pi-chat-composer textarea { resize: vertical; min-height: 70px; }
 .pi-chat-actions { justify-content: flex-end; }
+.pi-chat-context-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.pi-chat-context { max-height: 150px; overflow-y: auto; }
+.pi-chat-context:empty { display: none; }
+.pi-chat-context-help, .pi-chat-sent-context { color: var(--text-muted); font-size: var(--font-smallest); }
+.pi-chat-context-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 6px; margin: 4px 0; font-size: var(--font-small); overflow-wrap: anywhere; }
+.pi-chat-context-row pre { white-space: pre-wrap; margin: 4px 0; }
+.pi-chat-context-row button { flex-shrink: 0; }
+.pi-chat-context-row summary, .pi-chat-sent-context summary { cursor: pointer; }
 .pi-chat-dialogs { overflow-y: auto; max-height: 45%; }
 .pi-chat-dialog { padding: 12px; margin-bottom: 8px; border: 1px solid var(--interactive-accent); border-radius: 8px; }
 .pi-chat-dialog p { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }

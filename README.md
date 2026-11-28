@@ -2,7 +2,7 @@
 
 Obsidian 桌面端的轻量 Pi CLI 前端。复用本机 Pi 的登录、模型、工具、Skills 和配置，不嵌入终端，也不另做模型后端。
 
-> 当前实现对应 [首轮对话 #2](https://github.com/josephzink/pi4obsidian/issues/2)，不是整个 MVP。尚无笔记上下文选择、会话列表/恢复、只读/逐次确认模式、模型切换；这些分别由后续任务实现。
+> 当前实现包括 [首轮对话 #2](https://github.com/josephzink/pi4obsidian/issues/2) 和 [笔记上下文 #3](https://github.com/josephzink/pi4obsidian/issues/3)。尚无会话列表/恢复、只读/逐次确认模式、模型切换；这些分别由后续任务实现。
 
 ## 当前能力
 
@@ -10,6 +10,7 @@ Obsidian 桌面端的轻量 Pi CLI 前端。复用本机 Pi 的登录、模型�
 - 自动查找 Pi，或在设置中指定可执行文件的绝对路径。
 - 沿用 Pi 已有的项目/Vault 信任决定；需要新决定时询问，可选择记住。
 - 支持 RPC 标准选择、确认、文本输入和多行编辑；取消、超时或断开不代表批准。
+- 主动添加当前笔记、编辑器选区或搜索到的 `@笔记`，发送前查看来源和移除。
 - 新会话的原生 JSONL 只保存在当前 Vault 根目录的 `.pi4obsidian/sessions/`，不混入终端 Pi 的默认会话历史。
 - 单个 Vault 只有一个活动连接；关闭最后一个聊天视图或禁用插件会停止任务并有序关闭 Pi。
 
@@ -59,6 +60,13 @@ pi-bridge.mjs
 
 已有 Obsidian 进程不会因为再次启动而更新环境；诊断提示不会打印可能包含凭据的原始 shell/Pi 标准错误。
 
+## 添加笔记上下文
+
+- **添加当前笔记**加入当前 Markdown 笔记。**添加选区**加入编辑模式中选中的原文，可展开查看文字和来源行号。
+- 点击 **@笔记**，或在任务框的行首或空白后键入 `@`，按名称或 Vault 相对路径搜索。结果使用完整路径区分同名笔记。
+- 整篇笔记在点击发送时读取，有已打开的编辑器时优先使用其中的正文（包括未保存的修改）；选区保留点击添加时的原文与行号。切换笔记不会自动添加材料。上下文不会改写笔记，发送后也不再随编辑而变化。
+- 来源丢失、不可读或经过符号链接时，整条任务不发送；可移除无效项再试。Pi 接收后，本次附加项从草稿清除，可在对话中展开 **附加上下文**查看来源。带上下文时请发送普通任务文本，不与 Pi 的 `/` 命令混用。
+
 ## 权限、信任与数据
 
 **此版本只提供 Pi 默认权限。** 连接后 Pi 沿用已有工具和审批配置，可以直接读写文件和执行命令；工作目录虽然是 Vault，但 **不是沙箱**，它可以访问当前系统用户有权访问的其他资源。不要把“Pi 默认”误认为只读或每次审批。
@@ -88,11 +96,11 @@ npm audit
 PI4OBSIDIAN_TEST_PI="$(command -v pi)" npm test -- tests/real-pi.test.ts
 ```
 
-真实 Obsidian GUI 与真实模型的手工验收步骤见 [首轮对话验收记录](docs/validation/issue-2.md)。完整 MVP 的实机闭环属于 [#7](https://github.com/josephzink/pi4obsidian/issues/7)。
+真实 Obsidian GUI 与真实模型的手工验收见 [首轮对话验收记录](docs/validation/issue-2.md) 和 [笔记上下文演示](docs/validation/issue-3.md)。#3 尚待 GUI 实测，完整 MVP 的实机闭环属于 [#7](https://github.com/josephzink/pi4obsidian/issues/7)。
 
 ## 实现说明
 
-主要入口为 `src/chat-session.ts`：连接、发送、停止、响应交互、关闭，以及可观察会话状态。视图只调用这些用户操作。`src/rpc-process.ts` 负责子进程、严格 JSONL、请求关联、超时与有序关闭。
+主要入口为 `src/chat-session.ts`：连接、管理草稿上下文、发送、停止、响应交互、关闭，以及可观察会话状态。`src/obsidian-context.ts` 适配 Markdown 编辑器与 Vault 清单，`src/note-context.ts` 校验并读取笔记。视图只调用用户操作入口。`src/rpc-process.ts` 负责子进程、严格 JSONL、请求关联、超时与有序关闭。
 
 `pi-bridge.mjs` 是由用户 Pi 加载的小扩展。Pi 1.7 的首次启动信任判断发生在 RPC UI 就绪之前，因此桥接使用独立继承的双向描述符交换信任请求和就绪信息，不读取 Pi 正常 stdin，不伪造默认批准；后续扩展对话仍使用标准 RPC 协议。自定义 Pi 包装程序需要保留继承的描述符，不能吞掉它或向标准输出写入非协议内容。
 

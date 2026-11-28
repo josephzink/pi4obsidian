@@ -2,6 +2,7 @@ import { FileSystemAdapter, Plugin, PluginSettingTab, Setting, type App, type Wo
 import { join, resolve } from 'node:path';
 import { ChatSession } from './chat-session';
 import { ChatView, VIEW_TYPE } from './chat-view';
+import { obsidianContext } from './obsidian-context';
 
 export default class PiPlugin extends Plugin {
   piPath = '';
@@ -19,17 +20,23 @@ export default class PiPlugin extends Plugin {
 
   acquire(view: ChatView): ChatSession {
     if (!(this.app.vault.adapter instanceof FileSystemAdapter)) throw new Error('Pi 仅支持本地文件系统上的桌面 Vault。');
+    const vaultPath = this.app.vault.adapter.getBasePath();
     this.views.add(view);
     this.chat ??= new ChatSession({
-      vaultPath: this.app.vault.adapter.getBasePath(),
-      bridgePath: resolve(this.app.vault.adapter.getBasePath(), this.manifest.dir ?? join(this.app.vault.configDir, 'plugins', this.manifest.id), 'pi-bridge.mjs'),
+      vaultPath,
+      bridgePath: resolve(vaultPath, this.manifest.dir ?? join(this.app.vault.configDir, 'plugins', this.manifest.id), 'pi-bridge.mjs'),
+      contextSource: obsidianContext(this.app, vaultPath),
     });
     return this.chat;
   }
 
   async release(view: ChatView): Promise<void> {
     this.views.delete(view);
-    if (this.views.size === 0) await this.chat?.close();
+    if (this.views.size === 0 && this.chat) {
+      const closed = this.chat.close();
+      this.chat.clearContexts();
+      await closed;
+    }
   }
 
   onunload(): void { void this.chat?.close(); }
