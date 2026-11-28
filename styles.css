@@ -71,8 +71,9 @@
 .pi-model-preference-option input { flex-shrink: 0; margin-top: 3px; }
 .pi-model-preference-option > span { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
 .pi-model-preference-option small { color: var(--text-muted); font-size: 11px; }
-.pi-chat-permissions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: var(--font-smallest); }
-.pi-chat-permissions > span { color: var(--text-muted); }
+.pi-chat-permissions { flex: 0 0 auto; }
+.pi-chat-permissions > select { font-size: var(--font-smallest); }
+.pi-chat-actions > .pi-chat-task-button { min-width: 6.5ch; white-space: nowrap; }
 .pi-chat-warning { font-size: var(--font-smallest); color: var(--text-muted); }
 .pi-chat-warning summary { cursor: pointer; color: var(--text-warning); }
 .pi-chat-error { color: var(--text-error); white-space: pre-wrap; overflow-wrap: anywhere; }

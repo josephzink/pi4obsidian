@@ -16,14 +16,16 @@ let chat: ChatSession;
 let view: ChatView;
 let root: HTMLElement;
 let active: NoteSelection | undefined;
+let holdNote: Promise<string> | undefined;
 beforeEach(async () => {
   installDomHelpers();
   vault = await realpath(await mkdtemp(join(tmpdir(), 'pi4obsidian-history-ui-')));
   const fixture = resolve('tests/fixtures/fake-pi.mjs');
   active = undefined;
+  holdNote = undefined;
   chat = new ChatSession({ vaultPath: vault, bridgePath: fixture, executablePath: fixture, env: { PATH: process.env.PATH, HOME: vault }, contextSource: {
     listNotes: () => ['资料/PI 测试文章.md'], listDirectories: () => ['资料'], activeNote: () => active,
-    readNote: (path, kind) => readVaultNote(vault, path, kind),
+    readNote: (path, kind) => holdNote ?? readVaultNote(vault, path, kind),
     checkDirectory: (path) => checkVaultDirectory(vault, path),
   } });
   const plugin = { acquire: () => chat, release: () => chat.close(), preferences: new PluginPreferences(undefined, async () => {}) } as unknown as PiPlugin;
@@ -87,7 +89,9 @@ it('文件、目录和选区发送后断开恢复，仍显示任务正文与附�
   }
   active = { path: '资料/PI 测试文章.md', selections: [{ lines: '2', text: '第二行原文' }] };
   chat.syncEditorSelection();
+  expect(button('发送').disabled).toBe(true); // 只添加附件不算任务文本。
   input.value = '读一下';
+  input.dispatchEvent(new Event('input', { bubbles: true }));
   root.querySelector('form.pi-chat-composer')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
   await vi.waitFor(() => expect(chat.state.phase).toBe('idle'));
   await vi.waitFor(() => expect(root.querySelector('.pi-chat-user')).not.toBeNull());
@@ -125,24 +129,74 @@ it('运行中禁用新建和恢复，用户点击停止后才重新开放切换'
   button('连接 Pi（默认权限）').click();
   await vi.waitFor(() => expect(chat.state.phase).toBe('idle'));
   const input = root.querySelector<HTMLTextAreaElement>('.pi-chat-composer textarea')!;
-  input.value = 'hold';
-  root.querySelector('form.pi-chat-composer')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-  await vi.waitFor(() => expect(chat.state.phase).toBe('running'));
+  const action = button('发送');
+  expect(action.disabled).toBe(true);
+  const draft = (text: string) => { input.value = text; input.dispatchEvent(new Event('input', { bubbles: true })); };
+  draft(' \n ');
+  expect(action.disabled).toBe(true);
+  draft('hold');
+  expect(action.disabled).toBe(false);
+  action.click();
+  expect(button('停止')).toBe(action);
+  expect(action.disabled).toBe(false);
+  expect(action.type).toBe('button');
+  expect(input.value).toBe('');
+  draft('下一条草稿');
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }));
+  expect(chat.state.phase).toBe('running');
+  expect(chat.state.entries.filter((entry) => entry.role === 'user')).toHaveLength(1);
   expect(button('新建会话').disabled).toBe(true);
   expect(root.querySelector<HTMLButtonElement>('.pi-chat-history-open')?.disabled).toBe(true);
   expect(root.querySelector('.pi-chat-history-status')?.textContent).toContain('先停止');
-  button('停止').click();
+  action.click();
+  expect(action.textContent).toBe('停止');
+  expect(action.disabled).toBe(true);
+  expect(action.getAttribute('aria-busy')).toBe('true');
   await vi.waitFor(() => expect(chat.state.phase).toBe('idle'));
+  expect(button('发送')).toBe(action);
+  expect(action.disabled).toBe(false);
+  expect(input.value).toBe('下一条草稿');
+  draft('');
+  expect(action.disabled).toBe(true);
   expect(button('新建会话').disabled).toBe(false);
   expect(root.querySelector<HTMLButtonElement>('.pi-chat-history-open')?.disabled).toBe(false);
 });
 
-it('权限下拉框仅显示已确认的生效模式，忙碌时禁用，恢复会话回到默认', async () => {
+it('准备上下文时可取消并恢复原草稿；任务正常结束后回到禁用的发送按钮', async () => {
+  await chat.connect();
+  let resolveNote!: (text: string) => void;
+  holdNote = new Promise((resolve) => { resolveNote = resolve; });
+  chat.addContextPath('资料/PI 测试文章.md');
+  const input = root.querySelector<HTMLTextAreaElement>('.pi-chat-composer textarea')!;
+  input.value = '读取附件';
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  const action = button('发送');
+  action.click();
+  expect(chat.state.phase).toBe('preparing');
+  expect(button('停止')).toBe(action);
+  expect(action.disabled).toBe(false);
+  action.click();
+  resolveNote('笔记');
+  await vi.waitFor(() => expect(input.value).toBe('读取附件'));
+  expect(button('发送')).toBe(action);
+  expect(action.disabled).toBe(false);
+  expect(chat.state.entries).toEqual([]);
+  expect(chat.state.contexts).toHaveLength(1);
+  action.click();
+  await vi.waitFor(() => expect(chat.state.entries.some((entry) => entry.role === 'user')));
+  await vi.waitFor(() => expect(chat.state.phase).toBe('idle'));
+  expect(button('发送')).toBe(action);
+  expect(action.disabled).toBe(true);
+  expect(input.value).toBe('');
+});
+
+it('确认前不显示新权限，忙碌时禁用，恢复会话回到默认', async () => {
   const select = root.querySelector<HTMLSelectElement>('.pi-chat-permissions select')!;
-  const status = root.querySelector('.pi-chat-permissions [role=status]')!;
-  expect(Array.from(select.options).map((option) => option.textContent)).toEqual(['Pi 默认', '只读', '逐次确认']);
+  expect(button('发送').previousElementSibling?.querySelector('select')).toBe(select);
+  expect(root.querySelector('.pi-chat-permissions [role=status]')).toBeNull();
+  expect(Array.from(select.options).filter((option) => !option.hidden).map((option) => option.textContent)).toEqual(['Pi 默认', '只读', '逐次确认']);
   expect(select.disabled).toBe(true);
-  expect(status.textContent).toContain('未生效');
+  expect(select.selectedOptions[0]?.textContent).toBe('未连接');
   const file = await historyFile();
   button('连接 Pi（默认权限）').click();
   await vi.waitFor(() => expect(select.disabled).toBe(false));
@@ -150,17 +204,18 @@ it('权限下拉框仅显示已确认的生效模式，忙碌时禁用，恢复�
   select.dispatchEvent(new Event('change', { bubbles: true }));
   expect(select.value).toBe('pi-default');
   expect(select.disabled).toBe(true);
-  expect(status.textContent).toContain('等待 Pi 确认');
+  expect(select.getAttribute('aria-busy')).toBe('true');
   expect(button('发送').disabled).toBe(true);
   await vi.waitFor(() => expect(select.value).toBe('read-only'));
-  expect(status.textContent).toBe('已生效：只读');
+  expect(select.selectedOptions[0]?.textContent).toBe('只读');
+  expect(select.getAttribute('aria-busy')).toBe('false');
   await chat.send('hold');
   expect(select.disabled).toBe(true);
   await chat.stop();
   expect(select.disabled).toBe(false);
   await chat.restoreSession(file);
   expect(select.value).toBe('pi-default');
-  expect(status.textContent).toBe('已生效：Pi 默认');
+  expect(select.selectedOptions[0]?.textContent).toBe('Pi 默认');
   expect(root.textContent).toContain('不是文件、进程或网络沙箱');
 });
 
@@ -170,6 +225,7 @@ it('审批界面将完整参数当文本展示，聚焦取消按钮，Esc 发出
   const sending = chat.send('permission-dialog');
   void sending.catch(() => {});
   await vi.waitFor(() => expect(chat.state.dialogs[0]?.source).toBe('permission'));
+  expect(button('停止').disabled).toBe(false);
   const form = root.querySelector<HTMLElement>('.pi-chat-dialog')!;
   expect(form.textContent).toContain('批准工具调用：write');
   expect(form.textContent).toContain('父调用：ui-parent');

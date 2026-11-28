@@ -29,8 +29,7 @@ export class ChatView extends ItemView {
   private status!: HTMLElement;
   private errors!: HTMLElement;
   private connectButton!: HTMLButtonElement;
-  private sendButton!: HTMLButtonElement;
-  private stopButton!: HTMLButtonElement;
+  private taskButton!: HTMLButtonElement;
   private composer!: HTMLTextAreaElement;
   private contextList!: HTMLElement;
   private contextKey?: string;
@@ -46,7 +45,6 @@ export class ChatView extends ItemView {
   private newSessionButton!: HTMLButtonElement;
   private sessionTitle!: HTMLElement;
   private permissionSelect!: HTMLSelectElement;
-  private permissionStatus!: HTMLElement;
   private modelPicker?: ModelPicker;
   private unsubscribePreferences?: () => void;
   private historyKey?: string;
@@ -88,11 +86,6 @@ export class ChatView extends ItemView {
     this.refreshButton = this.historyPanel.createEl('button', { text: '刷新列表', attr: { type: 'button' } });
     this.historyStatus = this.historyPanel.createDiv({ cls: 'pi-chat-history-status', attr: { role: 'status' } });
     this.historyList = this.historyPanel.createDiv({ cls: 'pi-chat-history-list' });
-    const permissions = this.contentEl.createDiv({ cls: 'pi-chat-permissions' });
-    permissions.createEl('label', { text: '权限模式', attr: { for: `${id}-permission` } });
-    this.permissionSelect = permissions.createEl('select', { attr: { id: `${id}-permission` } });
-    for (const mode of permissionModes) this.permissionSelect.createEl('option', { text: permissionLabels[mode], attr: { value: mode } });
-    this.permissionStatus = permissions.createSpan({ attr: { role: 'status' } });
     const warning = this.contentEl.createEl('details', { cls: 'pi-chat-warning' });
     warning.createEl('summary', { text: '工具级权限 · Vault 不是沙箱' });
     warning.createEl('p', { text: '每次连接/恢复从 Pi 默认开始，不额外审批。只读仅放行 Pi 内置读取/搜索工具；逐次确认对其他工具逐次批准。受信任扩展仍可在工具调用之外执行代码；读取不限制为 Vault 内路径。这不是文件、进程或网络沙箱。Vault 信任另行决定。' });
@@ -127,15 +120,20 @@ export class ChatView extends ItemView {
       effort: (level) => this.run(() => this.chat!.setThinkingLevel(level)),
       refresh: () => this.run(() => this.chat!.refreshModels()),
     });
-    this.stopButton = actions.createEl('button', { text: '停止', attr: { type: 'button' } });
-    this.sendButton = actions.createEl('button', { text: '发送', cls: 'mod-cta', attr: { type: 'submit' } });
+    const permissions = actions.createDiv({ cls: 'pi-chat-permissions' });
+    permissions.createEl('label', { cls: 'pi-chat-sr-only', text: '权限模式', attr: { for: `${id}-permission` } });
+    this.permissionSelect = permissions.createEl('select', { attr: { id: `${id}-permission` } });
+    this.permissionSelect.createEl('option', { text: '未连接', attr: { value: '', hidden: '', disabled: '' } });
+    for (const mode of permissionModes) this.permissionSelect.createEl('option', { text: permissionLabels[mode], attr: { value: mode } });
+    this.permissionSelect.value = '';
+    this.taskButton = actions.createEl('button', { text: '发送', cls: 'pi-chat-task-button mod-cta', attr: { type: 'submit' } });
     try {
       this.chat = this.plugin.acquire(this);
       this.unsubscribe = this.chat.subscribe((state) => this.update(state));
       this.unsubscribePreferences = this.plugin.preferences.subscribe(() => this.update(this.chat!.state));
     } catch (error) {
       this.showError(error);
-      for (const button of [this.connectButton, this.sendButton, this.stopButton, this.historyButton, this.newSessionButton, this.permissionSelect, modelTrigger]) button.disabled = true;
+      for (const button of [this.connectButton, this.taskButton, this.historyButton, this.newSessionButton, this.permissionSelect, modelTrigger]) button.disabled = true;
       return;
     }
     this.notePicker = new NoteMention(this.composer, inputArea, {
@@ -167,7 +165,11 @@ export class ChatView extends ItemView {
     this.composer.onkeydown = (event) => {
       if (!event.defaultPrevented && event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.isComposing) { event.preventDefault(); this.submit(); }
     };
-    this.stopButton.onclick = () => this.run(() => this.chat!.stop());
+    this.composer.oninput = () => this.updateTaskButton(this.latest);
+    this.taskButton.onclick = () => {
+      const chat = this.chat;
+      if (chat && !this.closed && this.taskButton.type === 'button' && this.canStop(chat.state)) this.run(() => chat.stop());
+    };
   }
 
   async onClose(): Promise<void> {
@@ -187,15 +189,44 @@ export class ChatView extends ItemView {
     await this.plugin.release(this);
   }
 
+  private canSend(state: ChatState): boolean {
+    return state.phase === 'idle' && !!state.models.current && !state.models.uncertain && !state.models.scopeError && !!this.composer.value.trim();
+  }
+
+  private canStop(state: ChatState): boolean {
+    return state.phase === 'preparing' || state.phase === 'running' || (state.phase === 'waiting' && !!state.sessionFile);
+  }
+
+  private updateTaskButton(state: ChatState | undefined): void {
+    if (this.closed || !state) return;
+    const canStop = this.canStop(state);
+    const stopping = state.phase === 'stopping';
+    const send = !canStop && !stopping;
+    const text = send ? '发送' : '停止';
+    if (this.taskButton.textContent !== text) this.taskButton.textContent = text;
+    this.taskButton.type = send ? 'submit' : 'button';
+    this.taskButton.classList.toggle('mod-cta', send);
+    this.taskButton.setAttribute('aria-busy', String(stopping));
+    this.taskButton.disabled = send ? !this.canSend(state) : !canStop;
+  }
+
   private submit(): void {
-    if (this.sendButton.disabled || this.chat?.state.phase !== 'idle' || !this.composer.value.trim()) return;
+    const chat = this.chat;
+    if (!chat || this.closed || !this.canSend(chat.state)) return;
     const composer = this.composer;
     const value = composer.value;
     this.notePicker?.reset();
     composer.value = '';
+    this.updateTaskButton(chat.state);
     this.run(async () => {
-      try { await this.chat!.send(value); }
-      catch (error) { if (!this.closed && this.composer === composer && !composer.value) composer.value = value; throw error; }
+      try { await chat.send(value); }
+      catch (error) {
+        if (!this.closed && this.composer === composer && !composer.value) {
+          composer.value = value;
+          this.updateTaskButton(chat.state);
+        }
+        throw error;
+      }
     });
   }
 
@@ -216,13 +247,10 @@ export class ChatView extends ItemView {
     this.errors.textContent = this.localError ?? state.error ?? state.models.scopeError ?? state.models.error ?? '';
     this.connectButton.textContent = ['disconnected', 'error'].includes(state.phase) ? '连接 Pi（默认权限）' : '断开';
     this.connectButton.disabled = state.phase === 'closing';
-    this.sendButton.disabled = state.phase !== 'idle' || state.models.uncertain === true || !!state.models.scopeError || !state.models.current;
-    this.stopButton.disabled = !['preparing', 'running'].includes(state.phase) && !(state.phase === 'waiting' && state.sessionFile);
-    this.permissionSelect.value = state.permissionMode;
+    this.updateTaskButton(state);
+    this.permissionSelect.value = state.sessionFile && !['disconnected', 'error', 'closing', 'switching'].includes(state.phase) ? state.permissionMode : '';
     this.permissionSelect.disabled = state.phase !== 'idle';
-    this.permissionStatus.textContent = state.configuration === 'permission' ? '等待 Pi 确认…'
-      : ['disconnected', 'error', 'closing'].includes(state.phase) ? '未生效 · 未连接'
-        : state.phase === 'switching' || !state.sessionFile ? '等待连接确认…' : `已生效：${permissionLabels[state.permissionMode]}`;
+    this.permissionSelect.setAttribute('aria-busy', String(state.configuration === 'permission'));
     const contextLocked = ['preparing', 'closing', 'switching', 'configuring'].includes(state.phase);
     this.composer.readOnly = contextLocked;
     this.notePicker?.setDisabled(contextLocked);

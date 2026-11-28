@@ -144,6 +144,7 @@ export class NoteMention {
     try {
       this.actions.choose(path);
       this.input.setRangeText('', trigger.start, trigger.end, 'end');
+      this.input.dispatchEvent(new Event('input', { bubbles: true }));
       this.close();
       this.input.focus();
     } catch (error) { this.actions.error(error); }

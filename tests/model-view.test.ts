@@ -165,6 +165,10 @@ it('实际状态查询失败时明确禁发，card 刷新后读取新状态', as
   await view.onClose();
   await mount('state-failure');
   await chat.connect();
+  const input = root.querySelector('textarea')!;
+  input.value = '需要确认模型才能发送';
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  expect(button('发送').disabled).toBe(false);
   openCard();
   model('fixture', 'reasoning').click();
   await settled();

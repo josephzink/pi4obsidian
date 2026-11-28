@@ -14,8 +14,10 @@ composer.onsubmit = (event) => event.preventDefault();
 composer.createEl('textarea', { attr: { rows: '4', placeholder: 'Task…' } });
 const actions = composer.createDiv({ cls: 'pi-chat-actions' });
 const anchor = actions.createEl('button', { attr: { type: 'button' } });
-actions.createEl('button', { text: 'Stop', attr: { type: 'button' } });
-actions.createEl('button', { text: 'Send', attr: { type: 'button' } });
+const permissions = actions.createDiv({ cls: 'pi-chat-permissions' });
+const permission = permissions.createEl('select', { attr: { 'aria-label': '权限模式' } });
+for (const text of ['Pi 默认', '只读', '逐次确认']) permission.createEl('option', { text });
+actions.createEl('button', { text: '发送', cls: 'pi-chat-task-button', attr: { type: 'submit' } });
 
 const levels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 function initial(): ChatState {
