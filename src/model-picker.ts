@@ -123,14 +123,14 @@ export class ModelPicker {
     const currentNote = models.current && !groups.some(([, items]) => items.some((item) => modelKey(item) === modelKey(models.current)))
       ? `当前：${models.current.name} · ${models.current.provider}/${models.current.id}（未在此列表中）` : '';
     this.status!.textContent = state.configuration === 'models' ? '正在向 Pi 查询并确认…'
-      : [models.error ?? models.notice ?? '拖动预览 effort，松开后应用。', currentNote].filter(Boolean).join('\n');
-    this.status!.classList.toggle('pi-chat-error', !!models.error);
+      : [models.scopeError ?? models.error ?? models.notice ?? '拖动预览 effort，松开后应用。', currentNote].filter(Boolean).join('\n');
+    this.status!.classList.toggle('pi-chat-error', !!models.error || !!models.scopeError);
     const key = JSON.stringify([groups, models.current, locked]);
     if (key !== this.listKey) {
       this.listKey = key;
       const scroll = this.list!.scrollTop;
       this.list!.empty();
-      if (!groups.length) this.list!.createDiv({ cls: 'pi-model-empty', text: models.available.length ? '尚未选择快捷模型，请在 Pi for Obsidian 设置中勾选。' : 'Pi 尚未报告可用模型，请检查连接或刷新。' });
+      if (!groups.length) this.list!.createDiv({ cls: 'pi-model-empty', text: models.available.length ? '尚未选择可用模型，请在 Pi for Obsidian 设置中勾选。' : 'Pi 尚未报告可用模型，请检查连接或刷新。' });
       for (const [provider, items] of groups) {
         const group = this.list!.createDiv({ cls: 'pi-model-provider', attr: { role: 'group' } });
         const heading = group.createDiv({ cls: 'pi-model-provider-name', text: provider });
@@ -152,7 +152,7 @@ export class ModelPicker {
       if (!this.list!.querySelector('button[tabindex="0"]')) this.list!.querySelector<HTMLButtonElement>('button')?.setAttribute('tabindex', '0');
       this.list!.scrollTop = scroll;
     }
-    this.renderEffort(locked);
+    this.renderEffort(locked || !!models.scopeError);
     this.position();
   }
 

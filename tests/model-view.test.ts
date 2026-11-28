@@ -19,9 +19,10 @@ let preferences: PluginPreferences;
 let style: HTMLStyleElement;
 async function mount(scenario?: string) {
   const fixture = resolve('tests/fixtures/fake-pi.mjs');
-  chat = new ChatSession({ vaultPath: vault, bridgePath: fixture, executablePath: fixture,
-    env: { PATH: process.env.PATH, HOME: vault, FAKE_PI_MODELS: scenario } });
   preferences = new PluginPreferences(undefined, async () => {});
+  chat = new ChatSession({ vaultPath: vault, bridgePath: fixture, executablePath: fixture,
+    env: { PATH: process.env.PATH, HOME: vault, FAKE_PI_MODELS: scenario },
+    modelPolicy: () => ({ visibleModels: preferences.visibleModels, defaultModel: preferences.defaultModel }) });
   const plugin = { acquire: () => chat, release: () => chat.close(), preferences } as unknown as PiPlugin;
   view = new ChatView({ app: {} } as unknown as WorkspaceLeaf, plugin);
   await view.onOpen();
@@ -206,7 +207,7 @@ it('忙碌时收起并锁定 card，停止后可重开；切换无思考模型�
   expect(card()!.querySelectorAll('.pi-effort-node')).toHaveLength(1);
 });
 
-it('展示偏好即时过滤 card，隐藏当前模型不切换实际模型，空选择与默认全部不同', async () => {
+it('范围即时过滤 card，不偷偷切换实际模型，但禁发直至显式选择范围内模型', async () => {
   await chat.connect();
   openCard();
   await preferences.setVisibleModels([key('other', 'offline')]);
@@ -215,11 +216,23 @@ it('展示偏好即时过滤 card，隐藏当前模型不切换实际模型，�
   expect(root.querySelector('.pi-chat-model-name')?.textContent).toBe('同名模型');
   expect(chat.state.models.current?.provider).toBe('fixture');
   expect(card()?.textContent).toContain('未在此列表中');
+  expect(button('发送').disabled).toBe(true);
+  expect(root.querySelector('[role=alert]')?.textContent).toContain('不在插件设置的范围');
+  const composer = root.querySelector('textarea')!;
+  composer.value = '保留范围外时的草稿';
+  composer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }));
+  expect(composer.value).toBe('保留范围外时的草稿');
+  model('other', 'offline').click();
+  await settled();
+  expect(chat.state.models.current?.provider).toBe('other');
+  expect(button('发送').disabled).toBe(false);
   await preferences.setVisibleModels([]);
   expect(card()!.querySelectorAll('[role=option]')).toHaveLength(0);
   expect(card()?.textContent).toContain('设置中勾选');
+  expect(button('发送').disabled).toBe(true);
   await preferences.setVisibleModels(null);
   expect(card()!.querySelectorAll('[role=option]')).toHaveLength(3);
+  expect(button('发送').disabled).toBe(false);
   expect(chat.state.entries).toEqual([]);
 });
 

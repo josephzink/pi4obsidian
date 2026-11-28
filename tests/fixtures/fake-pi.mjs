@@ -63,7 +63,7 @@ function handle(command) {
     if (changedModel && !rejectedState && process.env.FAKE_PI_MODELS === 'state-failure') {
       rejectedState = true; rejected(command, 'cannot confirm actual model'); return;
     }
-    reply(command, { sessionFile: process.env.FAKE_PI_SESSION === 'outside' ? join(process.cwd(), 'other-session.jsonl') : sessionFile, sessionId, model: process.env.FAKE_PI_MODELS === 'none' ? undefined : model, thinkingLevel, isStreaming: busy || (stateQueries > 2 && remoteBusy), pendingMessageCount: 0 });
+    reply(command, { sessionFile: process.env.FAKE_PI_SESSION === 'outside' ? join(process.cwd(), 'other-session.jsonl') : sessionFile, sessionId, model: process.env.FAKE_PI_MODELS === 'none' ? undefined : model, thinkingLevel, isStreaming: busy || (changedModel && process.env.FAKE_PI_MODELS === 'busy-without-levels') || (stateQueries > 2 && remoteBusy), pendingMessageCount: 0 });
   } else if (command.type === 'get_available_models') {
     modelQueries++;
     if (process.env.FAKE_PI_MODELS === 'invalid-list') { reply(command, { models: [{}] }); return; }
@@ -72,7 +72,7 @@ function handle(command) {
     reply(command, { models: process.env.FAKE_PI_MODELS === 'empty' || (changedModel && process.env.FAKE_PI_MODELS === 'disappeared') ? [] : modelChoices });
   } else if (command.type === 'get_available_thinking_levels') {
     if (process.env.FAKE_PI_MODELS === 'invalid-levels') { reply(command, { levels: [null] }); return; }
-    if (process.env.FAKE_PI_MODELS === 'no-levels') { rejected(command, 'Unknown command: get_available_thinking_levels'); return; }
+    if (['no-levels', 'busy-without-levels'].includes(process.env.FAKE_PI_MODELS)) { rejected(command, 'Unknown command: get_available_thinking_levels'); return; }
     if (changedModel && process.env.FAKE_PI_MODELS === 'query-failure') { rejected(command, 'cannot query levels'); return; }
     reply(command, { levels: levelsFor() });
     if (process.env.FAKE_PI_MODELS === 'race-repeat' || (modelQueries === 1 && process.env.FAKE_PI_MODELS === 'race')) {

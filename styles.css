@@ -51,7 +51,7 @@
 .pi-effort-value-size > span { grid-area: 1 / 1; }
 .pi-effort-value { display: block; min-width: 0; margin: 0; padding: 0; overflow: hidden; text-overflow: ellipsis; }
 .pi-effort-value[data-preview=true] { color: var(--interactive-accent); }
-.pi-model-search { width: 100%; margin: 6px 0 12px; }
+.pi-model-search, .pi-model-default { display: block; width: 100%; max-width: 100%; margin: 6px 0 12px; }
 .pi-model-preference-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .pi-model-preference-status, .pi-model-preference-summary { margin-top: 10px; color: var(--text-muted); font-size: var(--font-smallest); }
 .pi-model-preference-list { max-height: 420px; overflow-y: auto; margin-top: 10px; }

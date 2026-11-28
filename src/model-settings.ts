@@ -9,6 +9,7 @@ export interface ModelSettings {
   thinkingLevel?: string;
   levels: string[];
   uncertain?: boolean;
+  scopeError?: string;
   error?: string;
   notice?: string;
 }

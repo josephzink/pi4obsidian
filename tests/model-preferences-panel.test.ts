@@ -28,7 +28,8 @@ beforeEach(async () => {
   installDomHelpers();
   vault = await realpath(await mkdtemp(join(tmpdir(), 'pi-model-preferences-ui-')));
   const fixture = resolve('tests/fixtures/fake-pi.mjs');
-  chat = new ChatSession({ vaultPath: vault, bridgePath: fixture, executablePath: fixture, env: { PATH: process.env.PATH, HOME: vault } });
+  chat = new ChatSession({ vaultPath: vault, bridgePath: fixture, executablePath: fixture, env: { PATH: process.env.PATH, HOME: vault },
+    modelPolicy: () => ({ visibleModels: preferences.visibleModels, defaultModel: preferences.defaultModel }) });
   currentSession = chat;
   sessionListeners = new Set();
   opened = 0;
@@ -75,7 +76,7 @@ it('按 provider 分组多选，搜索过滤模型名称/ID，勾选不会丢失
   checkbox('other', 'offline').click();
   await saved();
   expect(preferences.visibleModels).toEqual([key('fixture', 'offline')]);
-  expect(JSON.parse(await readFile(join(vault, 'data.json'), 'utf8'))).toEqual({ piPath: '/existing/pi', untouched: true, visibleModels: [key('fixture', 'offline')] });
+  expect(JSON.parse(await readFile(join(vault, 'data.json'), 'utf8'))).toEqual({ piPath: '/existing/pi', untouched: true, visibleModels: [key('fixture', 'offline')], defaultModel: null });
   expect(chat.state.models.current?.id).toBe('offline');
   expect(chat.state.entries).toEqual([]);
   expect(host.textContent).not.toContain('MODEL_METADATA_MUST_NOT_LEAK');
@@ -101,13 +102,13 @@ it('暂不可用的选择保留，过滤后调整也不清除；空选择和恢�
   preferences = new PluginPreferences(JSON.parse(await readFile(join(vault, 'data.json'), 'utf8')), (data) => writeFile(join(vault, 'data.json'), JSON.stringify(data)));
   mount();
   expect(boxes().every((item) => !item.checked)).toBe(true);
-  button('显示全部模型').click();
+  button('选择全部模型').click();
   await saved();
   expect(preferences.visibleModels).toBeNull();
   expect(boxes().every((item) => item.checked)).toBe(true);
 });
 
-it('设置页沿用共享会话，忙碌不可刷新但可调整展示偏好，断开后快照不冒充实时列表', async () => {
+it('设置页沿用共享会话，忙碌不可刷新但可调整下次连接设置，断开后快照不冒充实时列表', async () => {
   await chat.connect();
   const file = chat.state.sessionFile;
   await chat.setPermissionMode('read-only');
@@ -142,6 +143,48 @@ it('设置页能订阅稍后创建的共享会话，销毁后不会残留订阅�
   await preferences.setVisibleModels([]);
   await chat.refreshModels();
   expect(host.children).toHaveLength(0);
+});
+
+it('默认模型仅列勾选项，搜索不改变默认选择，保存重载保留且只在新建时应用', async () => {
+  await chat.connect();
+  await preferences.setVisibleModels([key('fixture', 'reasoning'), key('other', 'offline')]);
+  const select = host.querySelector<HTMLSelectElement>('.pi-model-default')!;
+  expect(Array.from(select.options).map((option) => option.value)).toEqual(['', key('fixture', 'reasoning'), key('other', 'offline')]);
+  select.value = key('other', 'offline');
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+  await vi.waitFor(async () => expect(JSON.parse(await readFile(join(vault, 'data.json'), 'utf8')).defaultModel).toBe(key('other', 'offline')));
+  search('reasoning');
+  expect(select.value).toBe(key('other', 'offline'));
+  expect(select.options).toHaveLength(3);
+  expect(chat.state.models.current?.provider).toBe('fixture');
+  await chat.newSession();
+  expect(chat.state.models.current?.provider).toBe('other');
+  panel.destroy();
+  preferences = new PluginPreferences(JSON.parse(await readFile(join(vault, 'data.json'), 'utf8')), (data) => writeFile(join(vault, 'data.json'), JSON.stringify(data)));
+  mount();
+  expect(host.querySelector<HTMLSelectElement>('.pi-model-default')?.value).toBe(key('other', 'offline'));
+  checkbox('other', 'offline').click();
+  await saved();
+  expect(preferences.defaultModel).toBeNull();
+  expect(host.querySelector<HTMLSelectElement>('.pi-model-default')?.value).toBe('');
+  expect(chat.state.models.current?.provider).toBe('other');
+  await chat.newSession();
+  expect(chat.state.models.current?.id).toBe('reasoning');
+});
+
+it('暂不可用的默认明确展示而非静默显示自动，并可显式清除', async () => {
+  await chat.connect();
+  const missing = key('later', 'missing');
+  await preferences.setVisibleModels([missing, key('fixture', 'reasoning')]);
+  await preferences.setDefaultModel(missing);
+  const select = host.querySelector<HTMLSelectElement>('.pi-model-default')!;
+  expect(select.value).toBe(missing);
+  expect(select.selectedOptions[0]?.textContent).toContain('暂不可用');
+  expect(select.selectedOptions[0]?.disabled).toBe(true);
+  select.value = '';
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+  await saved();
+  expect(preferences.defaultModel).toBeNull();
 });
 
 it('保存失败明确提示，关闭后完成/失败的异步操作不复活设置面板', async () => {

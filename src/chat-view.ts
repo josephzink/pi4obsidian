@@ -188,7 +188,7 @@ export class ChatView extends ItemView {
   }
 
   private submit(): void {
-    if (this.chat?.state.phase !== 'idle' || !this.composer.value.trim()) return;
+    if (this.sendButton.disabled || this.chat?.state.phase !== 'idle' || !this.composer.value.trim()) return;
     const composer = this.composer;
     const value = composer.value;
     this.notePicker?.reset();
@@ -213,10 +213,10 @@ export class ChatView extends ItemView {
     if (this.closed) return;
     this.latest = state;
     this.status.textContent = phases[state.phase];
-    this.errors.textContent = this.localError ?? state.error ?? state.models.error ?? '';
+    this.errors.textContent = this.localError ?? state.error ?? state.models.scopeError ?? state.models.error ?? '';
     this.connectButton.textContent = ['disconnected', 'error'].includes(state.phase) ? '连接 Pi（默认权限）' : '断开';
     this.connectButton.disabled = state.phase === 'closing';
-    this.sendButton.disabled = state.phase !== 'idle' || state.models.uncertain === true || !state.models.current;
+    this.sendButton.disabled = state.phase !== 'idle' || state.models.uncertain === true || !!state.models.scopeError || !state.models.current;
     this.stopButton.disabled = !['preparing', 'running'].includes(state.phase) && !(state.phase === 'waiting' && state.sessionFile);
     this.permissionSelect.value = state.permissionMode;
     this.permissionSelect.disabled = state.phase !== 'idle';

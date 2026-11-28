@@ -1,6 +1,6 @@
 import { modelKey, validText, type ChatModel } from './model-settings';
 
-/** null follows all Pi models; [] is an intentional empty shortcut list. */
+/** null permits all Pi models; [] is an intentional empty model range. */
 export type VisibleModels = string[] | null;
 export class PluginPreferences {
   private data: Record<string, unknown>;
@@ -9,13 +9,29 @@ export class PluginPreferences {
 
   constructor(saved: unknown, private readonly persist: (data: Record<string, unknown>) => Promise<void>) {
     const data = saved && typeof saved === 'object' && !Array.isArray(saved) ? saved as Record<string, unknown> : {};
-    this.data = { ...data, piPath: typeof data.piPath === 'string' ? data.piPath : '', visibleModels: readSelection(data.visibleModels) };
+    const selected = readSelection(data.visibleModels);
+    const defaultModel = readModelKey(data.defaultModel);
+    this.data = { ...data, piPath: typeof data.piPath === 'string' ? data.piPath : '', visibleModels: selected,
+      defaultModel: defaultModel && (selected === null || selected.includes(defaultModel)) ? defaultModel : null };
   }
   get piPath(): string { return this.data.piPath as string; }
   get visibleModels(): VisibleModels { return this.data.visibleModels === null ? null : [...this.data.visibleModels as string[]]; }
+  get defaultModel(): string | null { return this.data.defaultModel as string | null; }
   subscribe(listener: () => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   setPiPath(path: string): Promise<void> { this.data.piPath = path; return this.save(); }
-  setVisibleModels(keys: VisibleModels): Promise<void> { this.data.visibleModels = readSelection(keys); return this.save(); }
+  setVisibleModels(keys: VisibleModels): Promise<void> {
+    const selected = readSelection(keys);
+    this.data.visibleModels = selected;
+    if (this.defaultModel && selected !== null && !selected.includes(this.defaultModel)) this.data.defaultModel = null;
+    return this.save();
+  }
+  async setDefaultModel(key: string | null): Promise<void> {
+    const normalized = readModelKey(key);
+    if (key !== null && !normalized) throw new Error('默认模型标识无效。');
+    if (normalized && this.visibleModels !== null && !this.visibleModels.includes(normalized)) throw new Error('默认模型必须在勾选范围内。');
+    this.data.defaultModel = normalized;
+    await this.save();
+  }
 
   private save(): Promise<void> {
     const snapshot = structuredClone(this.data);
@@ -30,13 +46,18 @@ function readSelection(value: unknown): VisibleModels {
   if (!Array.isArray(value)) return null;
   const keys = new Set<string>();
   for (const item of value) {
-    if (typeof item !== 'string') continue;
-    try {
-      const pair: unknown = JSON.parse(item);
-      if (Array.isArray(pair) && pair.length === 2 && validText(pair[0]) && validText(pair[1])) keys.add(modelKey({ provider: pair[0], id: pair[1] }));
-    } catch { /* Ignore malformed preference entries, never interpret them as Pi config. */ }
+    const key = readModelKey(item);
+    if (key) keys.add(key);
   }
   return [...keys];
+}
+
+function readModelKey(value: unknown): string | null {
+  if (typeof value === 'string') try {
+    const pair: unknown = JSON.parse(value);
+    if (Array.isArray(pair) && pair.length === 2 && validText(pair[0]) && validText(pair[1])) return modelKey({ provider: pair[0], id: pair[1] });
+  } catch { /* Invalid preference keys are not Pi configuration. */ }
+  return null;
 }
 
 export function visibleModels(models: ChatModel[], selected: VisibleModels): ChatModel[] {

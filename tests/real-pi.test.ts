@@ -8,6 +8,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { ChatSession } from '../src/chat-session';
 import { checkVaultDirectory, readVaultNote } from '../src/note-context';
+import type { ModelPolicy } from '../src/model-policy';
 
 let root: string;
 let vault: string;
@@ -18,6 +19,7 @@ let bridgeBuildDir: string;
 let server: Server;
 let modelRequests: number;
 let requestModels: string[];
+let modelPolicy: ModelPolicy;
 let toolReplies: { name: string; args: Record<string, unknown> }[][];
 
 beforeAll(async () => {
@@ -34,6 +36,7 @@ beforeEach(async () => {
   modelRequests = 0;
   toolReplies = [];
   requestModels = [];
+  modelPolicy = { visibleModels: null, defaultModel: null };
   server = createServer((request, response) => {
     let body = '';
     request.setEncoding('utf8');
@@ -68,6 +71,7 @@ beforeEach(async () => {
   await chmod(launcher, 0o755);
   chat = new ChatSession({ vaultPath: vault, executablePath: process.env.PI4OBSIDIAN_TEST_PI || launcher, bridgePath, timeoutMs: 8_000, permissionTimeoutMs: 1_500,
     env: { PATH: process.env.PATH, HOME: root, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1' },
+    modelPolicy: () => modelPolicy,
     contextSource: {
       listNotes: () => ['夹具.md'], listDirectories: () => ['材料'], activeNote: () => undefined,
       checkDirectory: (path) => checkVaultDirectory(vault, path),
@@ -531,6 +535,34 @@ it('真实 Pi 查询模型/能力并在原会话切换，下一条模型请求�
   expect(chat.state.models.thinkingLevel).toBe('off');
   expect(chat.state.models.levels).toEqual(['off']);
   await expect(chat.setThinkingLevel('high')).rejects.toThrow('不在 Pi 当前支持');
+  expect(await readFile(join(agentDir, 'settings.json'), 'utf8')).toBe(settingsBefore);
+  expect(await readFile(join(agentDir, 'models.json'), 'utf8')).toBe(modelsBefore);
+  await expect(access(join(agentDir, 'sessions'))).rejects.toThrow();
+});
+
+it('真实 Pi 新连接采用插件范围内默认，不用全局默认；新建应用新默认，范围外历史不覆盖且禁发', async () => {
+  const offline = JSON.stringify(['fixture', 'offline']);
+  const reasoning = JSON.stringify(['fixture', 'offline-reasoning']);
+  const settingsBefore = await readFile(join(agentDir, 'settings.json'), 'utf8');
+  const modelsBefore = await readFile(join(agentDir, 'models.json'), 'utf8');
+  modelPolicy = { visibleModels: [reasoning], defaultModel: reasoning };
+  await connectPolicyFixture();
+  expect(chat.state.models.current?.id).toBe('offline-reasoning');
+  expect(modelRequests).toBe(0);
+  await chat.send('使用插件默认');
+  await settled();
+  expect(requestModels).toEqual(['offline-reasoning']);
+  const file = chat.state.sessionFile!;
+  const before = await readFile(file, 'utf8');
+  modelPolicy = { visibleModels: [offline], defaultModel: offline };
+  await chat.newSession();
+  expect(chat.state.models.current?.id).toBe('offline');
+  await chat.restoreSession(file);
+  expect(chat.state.models.current?.id).toBe('offline-reasoning');
+  expect(chat.state.models.scopeError).toContain('范围');
+  await expect(chat.send('不能用范围外历史模型')).rejects.toThrow('范围');
+  expect(modelRequests).toBe(1);
+  expect(await readFile(file, 'utf8')).toBe(before);
   expect(await readFile(join(agentDir, 'settings.json'), 'utf8')).toBe(settingsBefore);
   expect(await readFile(join(agentDir, 'models.json'), 'utf8')).toBe(modelsBefore);
   await expect(access(join(agentDir, 'sessions'))).rejects.toThrow();

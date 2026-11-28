@@ -10,6 +10,7 @@ import { historyPaths, listSessions, readSession, restoredEntries, sessionLocati
 import { formatContextPrompt } from './context-prompt';
 import { APPROVAL_TIMEOUT_MS, isPermissionMode, POLICY_VERSION, type PermissionMode } from './permission-policy';
 import { modelKey, parseModel, parseModels, parseLevels, validText, type ModelSettings } from './model-settings';
+import { initialModel, modelScopeError, type ModelPolicy } from './model-policy';
 
 export interface ChatMessage {
   id: string;
@@ -62,6 +63,7 @@ export interface ChatOptions {
   timeoutMs?: number;
   contextSource?: ContextSource;
   permissionTimeoutMs?: number;
+  modelPolicy?: () => ModelPolicy;
 }
 
 export class ChatSession {
@@ -93,6 +95,7 @@ export class ChatSession {
   constructor(private readonly options: ChatOptions) {}
   get state(): ChatState {
     const state = structuredClone(this.current);
+    state.models.scopeError = modelScopeError(state.models.current, this.modelPolicy());
     state.configuration = this.changingPermission ? 'permission' : this.changingModels ? 'models' : undefined;
     if (!['error', 'closing', 'disconnected'].includes(state.phase)) {
       if (this.stopping) state.phase = 'stopping';
@@ -165,6 +168,8 @@ export class ChatSession {
     }
   }
 
+  private modelPolicy(): ModelPolicy { return this.options.modelPolicy?.() ?? { visibleModels: null, defaultModel: null }; }
+
   refreshModels(): Promise<void> { return this.configureModels(); }
   setModel(provider: string, id: string): Promise<void> { return this.configureModels({ provider, id }); }
   setThinkingLevel(level: string): Promise<void> { return this.configureModels({ level }); }
@@ -190,6 +195,8 @@ export class ChatSession {
         if (change.level === this.current.models.thinkingLevel) return;
         command = 'set_thinking_level'; fields = { level: change.level };
       } else {
+        const scopeError = modelScopeError(change, this.modelPolicy());
+        if (scopeError) throw new Error(scopeError);
         if (!this.current.models.available.some((model) => modelKey(model) === modelKey(change))) throw new Error('该模型已不可用，请在终端 Pi 检查登录和配置，再刷新列表。');
         if (modelKey(change) === modelKey(this.current.models.current)) return;
         command = 'set_model'; fields = { provider: change.provider, modelId: change.id };
@@ -311,6 +318,7 @@ export class ChatSession {
   private async launch(executablePath: string | undefined, resumeFile?: string): Promise<void> {
     const epoch = ++this.epoch;
     const launchAbort = this.launchAbort = new AbortController();
+    const policy = this.modelPolicy();
     this.current = { ...this.current, phase: 'connecting', permissionMode: 'pi-default', models: { available: [], levels: [] }, entries: [], dialogs: [], sessionFile: undefined, error: undefined };
     this.assistant = undefined;
     this.blocks.clear();
@@ -378,14 +386,17 @@ export class ChatSession {
         if (epoch !== this.epoch) throw new Error('连接已取消。');
         this.current.entries = [...restoredEntries(records.entries, records.leafId), ...this.current.entries];
       }
-      if (!state.model) throw new Error('Pi 没有可用模型。请先在终端登录并配置模型，再重新连接。');
+      if (!state.model && !policy.defaultModel && policy.visibleModels === null) throw new Error('Pi 没有可用模型。请先在终端登录并配置模型，再重新连接。');
       try { state = await this.queryModelSettings(this.rpc, epoch, state); }
       catch (error) {
         // Missing optional model RPC capabilities must not break the existing chat.
         // Transport/protocol failures, however, already invalidated the connection.
         if (epoch !== this.epoch || this.current.phase === 'error') throw error;
       }
+      if (resumeFile === undefined) state = await this.initializeModel(this.rpc, epoch, state, policy);
+      if (!this.current.models.current) throw new Error('Pi 没有可用模型。请先在终端登录并配置模型，再重新连接。');
       if (epoch !== this.epoch) throw new Error('连接已取消。');
+      if (this.current.phase === 'error') throw new Error(this.current.error ?? 'Pi 连接已失效。');
       this.current.sessionFile = sessionFile;
       this.connected = true;
       if (activityVersion === this.activityVersion) this.current.phase = state.isStreaming || state.isCompacting ? 'running' : 'idle';
@@ -397,6 +408,30 @@ export class ChatSession {
     } finally {
       if (this.launchAbort === launchAbort) this.launchAbort = undefined;
     }
+  }
+
+  private async initializeModel(rpc: RpcProcess, epoch: number, state: WireRecord, policy: ModelPolicy): Promise<WireRecord> {
+    if (!policy.defaultModel && policy.visibleModels === null) return state;
+    const target = initialModel(this.current.models, policy);
+    if (this.current.models.uncertain) throw new Error('无法确认 Pi 模型状态，未应用插件默认模型，请重新连接。');
+    if (modelKey(target) === modelKey(this.current.models.current)) return state;
+    state = await rpc.request('get_state');
+    if (epoch !== this.epoch) throw new Error('连接已取消。');
+    if (state.isStreaming || state.isCompacting || Number(state.pendingMessageCount) > 0 || this.current.phase === 'running' || this.current.dialogs.length) throw new Error('Pi 仍在运行，不能应用插件默认模型，请停止后重新连接。');
+    let failure: unknown;
+    try { await rpc.request('set_model', { provider: target.provider, modelId: target.id }); }
+    catch (error) { failure = error; }
+    try { state = await this.queryModelSettings(rpc, epoch); }
+    catch (error) {
+      // Optional effort RPC failure is tolerable only if the model is confirmed.
+      if (failure || this.current.models.uncertain || !this.current.models.current) throw failure ?? error;
+      state = await rpc.request('get_state');
+      if (modelKey(parseModel(state.model)) !== modelKey(this.current.models.current)) throw new Error('默认模型确认期间 Pi 状态已变化，请重新连接。');
+    }
+    if (failure) throw failure;
+    if (epoch !== this.epoch) throw new Error('连接已取消。');
+    if (modelKey(target) !== modelKey(this.current.models.current)) throw new Error('Pi 未采用插件选择的默认模型，已断开；请检查设置后重新连接。');
+    return state;
   }
 
   searchContextPaths(query: string): string[] {
@@ -473,6 +508,8 @@ export class ChatSession {
     if (this.state.phase !== 'idle' || !rpc) throw new Error('Pi 尚未空闲，请先连接或停止当前任务。');
     if (this.current.models.uncertain) throw new Error('Pi 模型状态尚未确认，请先刷新模型设置或重新连接；任务未发送。');
     if (!this.current.models.current) throw new Error('Pi 当前未选择模型，请刷新模型设置或在终端检查配置；任务未发送。');
+    const scopeError = modelScopeError(this.current.models.current, this.modelPolicy());
+    if (scopeError) throw new Error(`${scopeError}任务未发送。`);
     if (!text.trim()) return;
     this.syncEditorSelection();
     const epoch = this.epoch;
@@ -503,6 +540,13 @@ export class ChatSession {
         throw error;
       }
       message = formatContextPrompt(text, materials);
+    }
+    // Settings may have changed while attached notes were being read.
+    const finalScopeError = modelScopeError(this.current.models.current, this.modelPolicy());
+    if (finalScopeError) {
+      this.current.error = `${finalScopeError}任务未发送。`;
+      this.emit();
+      throw new Error(this.current.error);
     }
     this.current.entries.push({ id: randomUUID(), role: 'user', text, ...(labels.length ? { contexts: labels } : {}) });
     this.current.phase = 'running';

@@ -39,12 +39,13 @@ it('真实设置页接入多选模型配置，编辑 Pi 路径不覆盖展示选
   tab.display();
   expect(tab.containerEl.textContent).toContain('模型配置');
   expect(tab.containerEl.querySelector('input[type=search]')).not.toBeNull();
+  expect(tab.containerEl.querySelector('select.pi-model-default')).not.toBeNull();
   expect(tab.containerEl.textContent).not.toContain('未提供只读');
   const input = tab.containerEl.querySelector<HTMLInputElement>('input[type=text]')!;
   expect(input.value).toBe('/original/pi');
   input.value = '/edited/pi';
   input.dispatchEvent(new Event('input', { bubbles: true }));
-  await vi.waitFor(() => expect(save).toHaveBeenLastCalledWith({ piPath: '/edited/pi', visibleModels: selected, otherUserData: { keep: true } }));
+  await vi.waitFor(() => expect(save).toHaveBeenLastCalledWith({ piPath: '/edited/pi', visibleModels: selected, defaultModel: null, otherUserData: { keep: true } }));
   expect(plugin.piPath).toBe('/edited/pi');
   expect(plugin.chatSession).toBeUndefined();
   await expect(access(join(vault, '.pi4obsidian'))).rejects.toThrow();
@@ -60,6 +61,8 @@ it('设置页重复显示/隐藏与插件卸载清理面板，稍后共享会话
   expect(plugin.acquire(second)).toBe(chat);
   expect(plugin.chatSession).toBe(chat);
   expect(chat.state.phase).toBe('disconnected');
+  await plugin.preferences.setVisibleModels([]);
+  expect(chat.state.models.scopeError).toContain('尚未选择');
   expect(tab.containerEl.textContent).toContain('设置页不会另启 Pi 会话');
   plugin.onunload();
   expect(tab.containerEl.querySelector('.pi-model-preferences')).toBeNull();
@@ -78,7 +81,7 @@ it('快速修改路径时，较早一次保存的失败不会覆盖较新设置�
   input.value = '/last/pi'; input.dispatchEvent(new Event('input', { bubbles: true }));
   await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
   reject(new Error('old failure'));
-  await vi.waitFor(() => expect(save).toHaveBeenLastCalledWith({ piPath: '/last/pi', visibleModels: null, otherUserData: { keep: true } }));
+  await vi.waitFor(() => expect(save).toHaveBeenLastCalledWith({ piPath: '/last/pi', visibleModels: null, defaultModel: null, otherUserData: { keep: true } }));
   expect(tab.containerEl.querySelector('[role=alert]')?.textContent).toBe('');
   expect(plugin.piPath).toBe('/last/pi');
 });
