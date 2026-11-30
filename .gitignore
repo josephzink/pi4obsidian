@@ -4,11 +4,19 @@ coverage/
 *.tsbuildinfo
 .DS_Store
 .pi4obsidian/
+
+# Local agent configuration and project handoff
 .agents/
 .claude/
+.codex/
 skills-lock.json
 AGENTS.md
-docs/adr/
-docs/agents/
-docs/validation/
-docs/DEVELOPMENT_STATE.md
+/GLOSSARY.md
+/docs/adr/
+/docs/agents/
+/docs/validation/
+/docs/DEVELOPMENT_STATE.md
+/docs/parallel-session-tabs.md
+
+# Local Obsidian test vault
+/test-vault/
