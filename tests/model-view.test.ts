@@ -53,13 +53,14 @@ it('模型和更小字号 effort 常驻输入框左下角，点击出现按 prov
   expect(trigger().disabled).toBe(true);
   await chat.connect();
   expect(root.querySelector('.pi-chat-model-controls')).toBeNull();
-  expect(trigger().closest('.pi-chat-composer .pi-chat-actions')?.firstElementChild).toBe(trigger());
+  expect(trigger().previousElementSibling).toBe(root.querySelector('.pi-chat-composer .pi-chat-add-context'));
+  expect(trigger().nextElementSibling).toBe(root.querySelector('.pi-chat-composer .pi-chat-permissions'));
   expect(root.querySelector('.pi-chat-model-name')?.textContent).toBe('同名模型');
   expect(root.querySelector('.pi-chat-model-effort')?.textContent).toBe('off');
   expect(parseFloat(getComputedStyle(root.querySelector('.pi-chat-model-effort')!).fontSize)).toBeLessThan(parseFloat(getComputedStyle(root.querySelector('.pi-chat-model-name')!).fontSize));
   expect(getComputedStyle(trigger()).flexGrow).toBe('0');
   expect(getComputedStyle(trigger()).flexBasis).toBe('auto');
-  expect(getComputedStyle(root.querySelector('.pi-chat-model-effort')!).maxWidth).toBe('');
+  expect(getComputedStyle(root.querySelector('.pi-chat-model-effort')!).flexShrink).toBe('0');
   const popup = openCard();
   expect(popup.parentElement).toBe(document.body);
   expect(popup.getAttribute('role')).toBe('dialog');

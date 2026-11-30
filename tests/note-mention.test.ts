@@ -141,3 +141,19 @@ it('目录和文件在同一弹层选择；外部点击和失去焦点关闭', (
   other.focus();
   expect(input.getAttribute('aria-expanded')).toBe('false');
 });
+
+it('添加按钮从光标处打开选择器并保留已有草稿，筛选后只移除查询', () => {
+  type('请对比这些内容。', '请对比'.length);
+  mention.open();
+  expect(input.value).toBe('请对比这些内容。');
+  expect(options().map((option) => option.textContent)).toEqual(paths);
+  type('请对比项目/计划这些内容。', '请对比项目/计划'.length);
+  expect(options().map((option) => option.textContent)).toEqual(['项目/计划.md']);
+  key('Enter');
+  expect(choose).toHaveBeenCalledWith('项目/计划.md');
+  expect(input.value).toBe('请对比这些内容。');
+  mention.open();
+  key('Escape');
+  expect(input.value).toBe('请对比这些内容。');
+  expect(input.getAttribute('aria-expanded')).toBe('false');
+});

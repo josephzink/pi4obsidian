@@ -98,11 +98,15 @@ const fixture = {
 // adapter is involved; process and interaction routing are covered in Vitest.
 const tabListeners = new Set<() => void>();
 const tabTitles = ['test 读一下内容', 'Pi', 'Pi'];
-const presentationTab = (title: string, index: number) => ({
+const savedHistory = { file: '/fixture/history.jsonl', title: '已保存的会话' };
+const presentationTab = (title: string, index: number, file = `/fixture/tab-${index}.jsonl`) => ({
   id: `geometry-${index}`, draft: '', draftVersion: 0, closing: false,
-  session: { state: { ...initial(), entries: [{ id: `task-${index}`, role: 'user' as const, text: title }] } },
+  session: {
+    state: { ...initial(), sessionFile: file, sessions: [savedHistory], entries: [{ id: `task-${index}`, role: 'user' as const, text: title }] },
+    refreshSessions: async () => emitTabs(),
+  },
 });
-const initialTabs = tabTitles.map(presentationTab);
+const initialTabs = tabTitles.map((title, index) => presentationTab(title, index));
 const tabItems = [...initialTabs];
 let nextTab = initialTabs.length;
 let selectedTab = tabItems[2]!.id;
@@ -112,10 +116,23 @@ const tabModel = {
   get active() { return tabItems.find((tab) => tab.id === selectedTab); },
   get: (id: string) => tabItems.find((tab) => tab.id === id),
   select(id: string) { selectedTab = id; emitTabs(); },
-  create() {
-    const tab = presentationTab('新会话', nextTab++);
+  create(title = '新会话', file?: string) {
+    const tab = presentationTab(title, nextTab++, file);
     tabItems.push(tab); selectedTab = tab.id; emitTabs();
     return tab;
+  },
+  async close(id: string) {
+    const index = tabItems.findIndex((tab) => tab.id === id);
+    if (index !== -1) tabItems.splice(index, 1);
+    emitTabs();
+    return true;
+  },
+  historyOwner(file: string) { return tabItems.find((tab) => tab.session.state.sessionFile === file); },
+  restore(file: string) {
+    const existing = this.historyOwner(file);
+    if (!existing) return this.create(savedHistory.title, file);
+    this.select(existing.id);
+    return existing;
   },
   subscribe(listener: () => void) { tabListeners.add(listener); listener(); return () => tabListeners.delete(listener); },
 };
@@ -130,6 +147,7 @@ const tabFixture = {
     await mountedTabs;
     picker.hide();
     panel.style.display = settings.style.display = 'none';
+    tabView.contentEl.classList.remove('with-welcome');
     tabView.contentEl.style.display = 'flex';
     tabView.contentEl.style.width = '440px';
     document.body.dataset.theme = theme;
@@ -154,6 +172,24 @@ const tabFixture = {
     emitTabs();
   },
   width(width: number) { tabView.contentEl.style.width = `${width}px`; },
+  welcome() {
+    const tab = presentationTab('', nextTab++);
+    tab.session.state.entries = [];
+    tabItems.splice(0, tabItems.length, tab);
+    selectedTab = tab.id;
+    tabView.contentEl.classList.add('with-welcome');
+    emitTabs();
+  },
+  conversation() {
+    tabItems[0]!.session.state.entries = [{ id: 'welcome-task', role: 'user', text: '整理今天的笔记' }];
+    emitTabs();
+  },
+  startClosing() {
+    const tab = tabModel.active!;
+    tab.closing = true;
+    tab.session.state.phase = 'closing';
+    emitTabs();
+  },
   title(title: string) { tabItems[0]!.session.state.entries[0]!.text = title; emitTabs(); },
   attention() {
     tabItems[0]!.session.state.dialogs = [{ id: 'fixture-approval', source: 'permission', method: 'confirm', title: 'Fixture approval' }];

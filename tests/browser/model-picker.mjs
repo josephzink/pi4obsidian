@@ -43,7 +43,9 @@ input[type=range]::-webkit-slider-thumb { width: 24px; height: 24px; }
 .pi4obsidian-chat.browser-fixture { position: absolute; left: 32px; top: 24px; height: 650px; background: var(--background-primary); }
 .model-settings-fixture { position: absolute; left: 500px; top: 24px; width: 468px; padding: 16px; background: var(--background-primary); }
 .pi4obsidian-chat.tabs-browser-fixture { position: absolute; left: 32px; top: 24px; height: auto; background: var(--background-primary); }
-.tabs-browser-fixture > :not(.pi-chat-tabs) { display: none !important; }
+.tabs-browser-fixture:not(.with-history, .with-welcome) > :not(.pi-chat-toolbar),
+.tabs-browser-fixture.with-history > :not(.pi-chat-toolbar, .pi-chat-history) { display: none !important; }
+.pi4obsidian-chat.tabs-browser-fixture.with-welcome { height: 670px; }
 /* Representative host overrides, like a theme that right-aligns selects. */
 .model-settings-fixture select { text-align: right; padding: 9px 30px; border: 0; box-shadow: 0 1px 2px #0005; }
 .model-settings-fixture input[type=search] { font-size: 12px; border-radius: 2px; }
@@ -289,7 +291,7 @@ try {
     await page('Input.dispatchMouseEvent', { type: 'mouseReleased', x: target.x, y: target.y, button: 'left', buttons: 0, clickCount: 1 });
     assert.deepEqual(await evaluate('pickerFixture.calls'), [levels.at(-1), levels.at(-2), levels[0]]);
     // The actual ChatView tab strip: only its state source is a presentation fixture.
-    await evaluate(`tabFixture.show(${JSON.stringify(mode)}).then(() => { tabFixture.width(480); document.activeElement?.blur(); })`);
+    await evaluate(`tabFixture.show(${JSON.stringify(mode)}).then(() => { tabFixture.width(500); document.activeElement?.blur(); })`);
     await page('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 10, y: 10 });
     const tabGeometry = await evaluate(`(() => {
       const panel = document.querySelector('.tabs-browser-fixture');
@@ -300,15 +302,15 @@ try {
         return { x: rect.x, y: rect.y, width: rect.width, height: rect.height, right: rect.right, background: css.backgroundColor, color: css.color, radius: css.borderRadius, border: css.borderTopWidth, direction: getComputedStyle(select).flexDirection, closeLeft: cross.left, labelLeft: label.left, closeOpacity: getComputedStyle(close).opacity, statusClip: getComputedStyle(status).clipPath };
       });
       const add = bar.querySelector('.pi-chat-new-tab').getBoundingClientRect();
-      return { rows, add: { left: add.left, right: add.right, width: add.width, height: add.height }, barRight: bar.getBoundingClientRect().right, overflowY: getComputedStyle(bar).overflowY, icons: bar.querySelectorAll('svg, img, .svg-icon').length };
+      return { rows, add: { left: add.left, right: add.right, width: add.width, height: add.height }, barRight: bar.getBoundingClientRect().right, overflow: getComputedStyle(bar.querySelector('[role=tablist]')).overflow, icons: bar.querySelectorAll('.pi-chat-tab svg, .pi-chat-tab img, .pi-chat-tab .svg-icon').length };
     })()`);
     assert.equal(tabGeometry.icons, 0, 'session tabs have no brand/model icons');
-    assert.equal(tabGeometry.overflowY, 'hidden', 'the one-line strip must not show a vertical scrollbar');
+    assert.equal(tabGeometry.overflow, 'clip', 'the one-line strip must not scroll');
     assert.equal(tabGeometry.rows.length, 3);
     for (const row of tabGeometry.rows) {
       assert.equal(row.height, 28); assert.equal(row.width, 128); assert.equal(row.radius, '5px');
       assert.equal(row.border, '0px'); assert.equal(row.direction, 'row');
-      assert(row.closeLeft < row.labelLeft, 'close control sits to the left of the title');
+      assert(row.closeLeft > row.labelLeft, 'close control sits to the right of the title');
       assert.equal(row.closeOpacity, '0'); assert.equal(row.statusClip, 'inset(50%)');
     }
     assert.equal(tabGeometry.rows[0].background, 'rgba(0, 0, 0, 0)');
@@ -335,17 +337,94 @@ try {
       return { closeVisible, endSelected: tabs[2].getAttribute('aria-selected'), focused: document.activeElement === tabs[2] };
     })()`);
     assert.deepEqual(focusedTabs, { closeVisible: '1', endSelected: 'true', focused: true });
-    await evaluate(`tabFixture.title('很长的会话标题'.repeat(40)); tabFixture.attention(); tabFixture.width(270)`);
-    const narrowTabs = await evaluate(`(() => {
-      const panel = document.querySelector('.tabs-browser-fixture'), bar = panel.querySelector('.pi-chat-tabs');
-      const title = bar.querySelector('.pi-chat-tab-title'), status = bar.querySelector('.pi-chat-tab-status');
-      bar.scrollLeft = bar.scrollWidth;
-      return { overflowing: bar.scrollWidth > bar.clientWidth, truncated: title.scrollWidth > title.clientWidth, statusPosition: getComputedStyle(status).position, statusHeight: status.getBoundingClientRect().height, rowHeight: title.closest('.pi-chat-tab').getBoundingClientRect().height, addRight: bar.querySelector('.pi-chat-new-tab').getBoundingClientRect().right, right: bar.getBoundingClientRect().right };
+    const stripSnapshot = () => evaluate(`(() => {
+      const panel = document.querySelector('.tabs-browser-fixture');
+      const bar = panel.querySelector('.pi-chat-tabs'), list = bar.querySelector('[role=tablist]');
+      const tabs = [...list.querySelectorAll('[role=tab]')];
+      const selected = tabs.find(tab => tab.getAttribute('aria-selected') === 'true');
+      const fits = (el, viewport) => {
+        const { left, right } = el.getBoundingClientRect(), bounds = viewport.getBoundingClientRect();
+        return left >= bounds.left - 1 && right <= bounds.right + 1;
+      };
+      const visible = tabs.filter(tab => !tab.parentElement.hidden);
+      const add = bar.querySelector('.pi-chat-new-tab'), more = bar.querySelector('.pi-chat-more-tabs');
+      const rect = add.getBoundingClientRect();
+      return { total: tabs.length, visible: visible.length, index: tabs.indexOf(selected), rowVisible: visible.includes(selected) && fits(selected.parentElement, list), addVisible: fits(add, bar) && add.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)), moreVisible: !more.hidden && fits(more, bar), focused: document.activeElement === selected, scrolls: list.scrollLeft !== 0 || list.scrollWidth > list.clientWidth + 1 };
     })()`);
-    assert(narrowTabs.overflowing && narrowTabs.truncated);
+    const checkStrip = async (total, visible, index, focused) => {
+      const snapshot = await stripSnapshot();
+      assert.deepEqual(snapshot, { total, visible, index, focused, rowVisible: true, addVisible: true, moreVisible: total > visible, scrolls: false });
+      return snapshot;
+    };
+    const clickTabControl = async (selector, root = '.tabs-browser-fixture') => {
+      const position = await evaluate(`(() => {
+        const button = document.querySelector(${JSON.stringify(`${root} ${selector}`)});
+        const rect = button.getBoundingClientRect();
+        const point = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+        if (!button.contains(document.elementFromPoint(point.x, point.y))) throw new Error('Control is clipped');
+        return point;
+      })()`);
+      await page('Input.dispatchMouseEvent', { type: 'mousePressed', ...position, button: 'left', buttons: 1, clickCount: 1 });
+      await page('Input.dispatchMouseEvent', { type: 'mouseReleased', ...position, button: 'left', buttons: 0, clickCount: 1 });
+    };
+    const focusFirstTab = () => evaluate(`(() => {
+      const tab = document.querySelector('.tabs-browser-fixture [aria-selected=true][role=tab]');
+      tab.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+    })()`);
+    const openHistory = async () => {
+      await clickTabControl('.pi-chat-session-controls button');
+      await clickTabControl('.pi-chat-history-open');
+    };
+    await evaluate('tabFixture.width(270)');
+    await until(async () => (await stripSnapshot()).visible === 1);
+    await checkStrip(3, 1, 2, true);
+    await focusFirstTab();
+    await evaluate(`tabFixture.title('很长的会话标题'.repeat(40)); tabFixture.attention()`);
+    await checkStrip(3, 1, 0, true);
+    const narrowTabs = await evaluate(`(() => {
+      const row = document.querySelector('.tabs-browser-fixture .pi-chat-tab.is-active');
+      const title = row.querySelector('.pi-chat-tab-title'), status = row.querySelector('.pi-chat-tab-status');
+      return { truncated: title.scrollWidth > title.clientWidth, statusPosition: getComputedStyle(status).position, statusHeight: status.getBoundingClientRect().height, rowHeight: row.getBoundingClientRect().height };
+    })()`);
+    assert(narrowTabs.truncated);
     assert.equal(narrowTabs.statusPosition, 'static');
     assert(narrowTabs.statusHeight <= narrowTabs.rowHeight, 'pending interaction remains an inline text hint');
-    assert(narrowTabs.addRight <= narrowTabs.right + 1, 'last + remains reachable by horizontal scrolling');
+    await clickTabControl('.pi-chat-new-tab');
+    await checkStrip(4, 1, 3, false);
+    await evaluate(`document.querySelector('.tabs-browser-fixture').classList.add('with-history')`);
+    await openHistory();
+    await checkStrip(5, 1, 4, true);
+    const historyId = await evaluate(`document.querySelector('.tabs-browser-fixture [role=tab][aria-selected=true]').dataset.tab`);
+    const overflow = '.pi-chat-overflow-card';
+    await clickTabControl('.pi-chat-more-tabs');
+    assert.equal(await evaluate(`document.querySelectorAll('${overflow} .pi-chat-overflow-row').length`), 4);
+    assert.equal(await evaluate(`document.querySelector('.tabs-browser-fixture .pi-chat-more-tabs').dataset.attention`), 'true');
+    assert(await evaluate(`document.querySelector('${overflow} .pi-chat-overflow-row').textContent.includes('待处理交互')`));
+    await focusFirstTab();
+    await clickTabControl('.pi-chat-more-tabs');
+    await clickTabControl(`.pi-chat-overflow-select[data-tab="${historyId}"]`, overflow);
+    await checkStrip(5, 1, 4, true);
+    await focusFirstTab();
+    await openHistory();
+    const historyRefocus = await checkStrip(5, 1, 4, true);
+    await evaluate(`document.querySelector('.tabs-browser-fixture').classList.remove('with-history')`);
+    await evaluate('tabFixture.width(500)');
+    await until(async () => (await stripSnapshot()).visible === 2);
+    await checkStrip(5, 2, 4, true);
+    await clickTabControl('.pi-chat-more-tabs');
+    await evaluate('tabFixture.width(760)');
+    await until(async () => (await stripSnapshot()).visible === 5);
+    await checkStrip(5, 5, 4, true);
+    assert.equal(await evaluate(`document.querySelector('${overflow}')`), null);
+    await evaluate('tabFixture.width(170)');
+    await until(async () => (await stripSnapshot()).visible === 1);
+    await checkStrip(5, 1, 4, true);
+    await clickTabControl('.pi-chat-more-tabs');
+    await clickTabControl('.pi-chat-overflow-row:first-child .pi-chat-overflow-close', overflow);
+    await checkStrip(4, 1, 3, false);
+    assert.equal(await evaluate(`document.querySelectorAll('${overflow} .pi-chat-overflow-row').length`), 3);
+    await focusFirstTab();
+    await checkStrip(4, 1, 0, true);
     // A real sidebar can already use background-secondary. Persistent selection
     // must still contrast with it and must not depend on hover or keyboard focus.
     await evaluate('tabFixture.singleOnSidebarBackground()');
@@ -389,7 +468,30 @@ try {
     const selectedClip = await evaluate(`(() => { const { x, y, width, height } = document.querySelector('.tabs-browser-fixture').getBoundingClientRect(); return { x, y, width, height, scale: 2 }; })()`);
     const selectedShot = await page('Page.captureScreenshot', { format: 'png', clip: selectedClip });
     await writeFile(join(artifacts, `${mode}-tabs-selected.png`), Buffer.from(selectedShot.data, 'base64'));
-    results.push({ theme: mode, adaptiveWidths: { short: short.width, long: long.width, narrow: narrow.width }, nodes: geometry.nodes, tabs: tabGeometry, tabSelections });
+    await evaluate('tabFixture.width(300); tabFixture.welcome()');
+    const landing = () => evaluate(`(() => {
+      const panel = document.querySelector('.tabs-browser-fixture');
+      const welcome = panel.querySelector('.pi-chat-welcome'), composer = panel.querySelector('.pi-chat-composer');
+      const history = panel.querySelector('.pi-chat-history'), log = panel.querySelector('.pi-chat-log');
+      const effort = composer.querySelector('.pi-chat-model-effort');
+      return { welcome: !welcome.hidden, history: !history.hidden, log: !log.hidden,
+        recentBelow: history.previousElementSibling === composer,
+        effortVisible: effort.clientWidth > 0 && effort.scrollWidth <= effort.clientWidth + 1,
+        fits: composer.scrollWidth <= composer.clientWidth + 1,
+        composerTop: composer.getBoundingClientRect().top };
+    })()`);
+    const welcome = await landing();
+    assert(welcome.welcome && welcome.history && welcome.recentBelow && !welcome.log);
+    assert(welcome.effortVisible && welcome.fits);
+    await evaluate('tabFixture.width(215)');
+    assert((await landing()).fits, 'composer toolbar fits in a very narrow pane');
+    await evaluate('tabFixture.width(300); tabFixture.startClosing()');
+    assert.deepEqual(await landing(), welcome, 'closing keeps the welcome layout in place');
+    await evaluate('tabFixture.welcome(); tabFixture.conversation()');
+    const conversation = await landing();
+    assert(!conversation.welcome && !conversation.history && conversation.log);
+    assert(conversation.composerTop > welcome.composerTop + 150);
+    results.push({ theme: mode, adaptiveWidths: { short: short.width, long: long.width, narrow: narrow.width }, nodes: geometry.nodes, tabs: tabGeometry, tabSelections, historyRefocus });
   }
   await writeFile(join(artifacts, 'results.json'), JSON.stringify({ browser: version.product, results }, null, 2));
   console.log(`Browser layout, persistent tab selection, pointer drag and keyboard checks passed in dark/light themes (${version.product}).\nArtifacts: ${artifacts}`);

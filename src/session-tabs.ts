@@ -9,16 +9,25 @@ export interface SessionTab {
   error?: string;
   closing: boolean;
   restoringFile?: string;
+  failedRestoreFile?: string;
+  readonly history?: { file: string; title?: string };
 }
 
 export function needsCloseConfirmation(state: ChatState): boolean {
   return !['idle', 'disconnected', 'error'].includes(state.phase);
 }
 
+export function historyRetryFile(tab: SessionTab | undefined, state = tab?.session.state): string | undefined {
+  if (state?.phase === 'error' && tab?.history?.file === state.sessionFile) return state.sessionFile;
+  return tab?.failedRestoreFile;
+}
+
 export function tabTitle(tab: SessionTab): string {
   const state = tab.session.state;
   const first = state.entries.find((entry) => entry.role === 'user');
-  return state.sessions.find((item) => item.file === state.sessionFile)?.title
+  const file = tab.restoringFile ?? tab.failedRestoreFile ?? state.sessionFile;
+  const savedTitle = tab.history?.file === file ? tab.history?.title : undefined;
+  return state.sessions.find((item) => item.file === state.sessionFile)?.title ?? savedTitle
     ?? (first && first.role !== 'tool' ? first.text.replace(/\s+/gu, ' ').slice(0, 48) : '新会话');
 }
 
@@ -30,6 +39,7 @@ export class SessionTabs {
   private listeners = new Set<() => void>();
   private subscriptions = new Map<string, () => void>();
   private closing = new Map<string, Promise<void>>();
+  private restoring = new Map<string, Promise<void>>();
   private suspended?: Promise<void>;
   private shutdown?: Promise<void>;
   disposed = false;
@@ -47,19 +57,26 @@ export class SessionTabs {
     if (this.disposed || this.suspended) return;
     if (!this.initialized) { this.initialized = true; this.create(false); }
     if (start) for (const tab of this.items) {
-      if (!tab.closing && tab.session.state.phase === 'disconnected') void tab.session.connect(this.executable()).catch(() => {});
+      if (!tab.closing && !tab.restoringFile && !tab.failedRestoreFile && tab.session.state.phase === 'disconnected') {
+        void tab.session.connect(this.executable()).catch(() => {});
+      }
     }
   }
 
   create(start = true): SessionTab {
+    const tab = this.add();
+    if (start) void tab.session.connect(this.executable()).catch(() => {});
+    return tab;
+  }
+
+  private add(restoringFile?: string, historyTitle?: string): SessionTab {
     if (this.disposed || this.suspended) throw new Error('Pi 面板正在关闭，请稍后重新打开。');
     this.initialized = true;
-    const tab: SessionTab = { id: randomUUID(), session: this.createSession(), draft: '', draftVersion: 0, closing: false };
+    const history = restoringFile ? { file: restoringFile, title: historyTitle } : undefined;
+    const tab: SessionTab = { id: randomUUID(), session: this.createSession(), draft: '', draftVersion: 0, closing: false, restoringFile, history };
     this.items.push(tab);
     this.selected = tab.id;
     this.subscriptions.set(tab.id, tab.session.subscribe(() => this.emit()));
-    this.emit();
-    if (start) void tab.session.connect(this.executable()).catch(() => {});
     return tab;
   }
 
@@ -89,7 +106,7 @@ export class SessionTabs {
     if (!tab || this.disposed) return true;
     const pending = this.closing.get(id);
     if (pending) { await pending; return true; }
-    if (!confirmed && needsCloseConfirmation(tab.session.state)) return false;
+    if (!confirmed && (tab.restoringFile || needsCloseConfirmation(tab.session.state))) return false;
     tab.closing = true;
     const closed = Promise.resolve().then(() => this.removeAfterClose(tab));
     this.closing.set(id, closed);
@@ -99,49 +116,86 @@ export class SessionTabs {
   }
 
   private async removeAfterClose(tab: SessionTab): Promise<void> {
-    try { await tab.session.close(); }
-    finally {
+    try {
+      await tab.session.close();
+      await this.restoring.get(tab.id);
+    } finally {
       const index = this.items.indexOf(tab);
       this.subscriptions.get(tab.id)?.();
       this.subscriptions.delete(tab.id);
       this.items = this.items.filter((item) => item !== tab);
       this.closing.delete(tab.id);
-      if (this.selected === tab.id) this.selected = this.items[Math.min(index, this.items.length - 1)]?.id;
+      if (this.selected === tab.id) {
+        const neighbor = this.items.slice(index).find((item) => !item.closing)
+          ?? this.items.slice(0, index).reverse().find((item) => !item.closing);
+        this.selected = neighbor?.id;
+      }
       this.emit();
     }
   }
 
-  /** Interim #10 history behavior: replace only an idle current tab, never a second writer.
-   * #11 will open/focus an independent history tab instead.
-   */
-  async restore(id: string, file: string): Promise<void> {
-    const tab = this.get(id);
-    if (!tab || tab.closing || this.disposed || this.suspended) throw new Error('会话标签已关闭。');
-    if (this.items.some((item) => item !== tab && (item.restoringFile === file || item.session.state.sessionFile === file))) {
-      throw new Error('此历史已在另一个标签打开或恢复中，请切换到该标签。');
-    }
-    if (tab.session.state.sessionFile === file && !['disconnected', 'error'].includes(tab.session.state.phase)) return;
-    if (tab.restoringFile) throw new Error('正在恢复会话，请稍后重试。');
+  historyOwner(file: string): SessionTab | undefined {
+    return this.items.find((tab) => tab.restoringFile === file || tab.session.ownedSessionFile === file);
+  }
+
+  /** Reserve the listed path before even publishing the tab or starting Pi. */
+  restore(file: string, { retryId, title }: { retryId?: string; title?: string } = {}): SessionTab {
+    if (this.disposed || this.suspended) throw new Error('Pi 面板正在关闭，请稍后重新打开。');
+    const owner = this.historyOwner(file);
+    if (owner) { this.select(owner.id); return owner; }
+    const retry = retryId ? this.get(retryId) : undefined;
+    const tab = retry && !retry.closing && historyRetryFile(retry) === file ? retry : this.add(file, title);
+    if (retry === tab) tab.failedRestoreFile = file;
     tab.restoringFile = file;
-    try { await tab.session.restoreSession(file, this.executable()); }
-    finally { tab.restoringFile = undefined; this.emit(); }
+    tab.error = undefined;
+    const pending = Promise.resolve().then(async () => {
+      if (!tab.closing && !this.disposed && !this.suspended) await this.restoreInto(tab, file);
+    }).finally(() => {
+      // ChatSession rejects only after a failed launch has stopped its child.
+      tab.restoringFile = undefined;
+      this.restoring.delete(tab.id);
+      this.emit();
+    });
+    this.restoring.set(tab.id, pending);
+    this.select(tab.id);
+    this.emit();
+    return tab;
+  }
+
+  private async restoreInto(tab: SessionTab, file: string): Promise<void> {
+    try {
+      await tab.session.restoreSession(file, this.executable());
+      tab.failedRestoreFile = undefined;
+    } catch (error) {
+      if (!tab.closing && !this.disposed && !this.suspended) {
+        tab.failedRestoreFile = file;
+        tab.error = error instanceof Error ? error.message : '恢复会话失败。';
+      }
+    }
   }
 
   /** Closing the host pane still stops all connections, without retrying errors. */
   suspend(): Promise<void> {
     if (this.disposed) return this.shutdown ?? Promise.resolve();
-    return this.suspended ??= Promise.all(this.items.map(async (tab) => {
-      if (!['error', 'disconnected'].includes(tab.session.state.phase)) await tab.session.close();
+    return this.suspended ??= Promise.resolve().then(() => Promise.all(this.items.map(async (tab) => {
+      const restoring = this.restoring.get(tab.id);
+      const phase = tab.session.state.phase;
+      if (restoring || !['error', 'disconnected'].includes(phase)) await tab.session.close();
+      else if (phase === 'error') await tab.session.drainFailedConnection();
+      await restoring;
       tab.draft = ''; tab.draftVersion++; tab.error = undefined;
       tab.session.clearContexts();
-    })).then(() => {}).finally(() => { this.suspended = undefined; });
+    }))).then(() => {}).finally(() => { this.suspended = undefined; });
   }
 
   dispose(): Promise<void> {
     if (this.shutdown) return this.shutdown;
     this.disposed = true;
     this.emit();
-    this.shutdown = Promise.all(this.items.map((tab) => tab.session.close())).then(() => {
+    this.shutdown = Promise.all(this.items.map(async (tab) => {
+      await tab.session.close();
+      await this.restoring.get(tab.id);
+    })).then(() => {
       for (const unsubscribe of this.subscriptions.values()) unsubscribe();
       this.subscriptions.clear(); this.listeners.clear();
     });

@@ -12,6 +12,7 @@ export class NoteMention {
   private list: HTMLDivElement;
   private hint: HTMLDivElement;
   private trigger?: Mention;
+  private explicitStart?: number;
   private dismissed?: number;
   private results: string[] = [];
   private selected = 0;
@@ -57,6 +58,17 @@ export class NoteMention {
     this.dismissed = undefined;
   }
 
+  open(): void {
+    if (this.disabled || this.composing) return;
+    this.input.focus();
+    const caret = this.input.selectionEnd;
+    this.input.setSelectionRange(caret, caret);
+    this.explicitStart = undefined;
+    if (!this.mention()) this.explicitStart = caret;
+    this.dismissed = undefined;
+    this.refresh();
+  }
+
   setDisabled(disabled: boolean): void {
     this.disabled = disabled;
     if (disabled) this.close(true);
@@ -80,6 +92,10 @@ export class NoteMention {
     if (this.input.selectionStart !== this.input.selectionEnd) return undefined;
     const end = this.input.selectionStart;
     const before = this.input.value.slice(0, end);
+    if (this.explicitStart !== undefined) {
+      const query = before.slice(this.explicitStart);
+      return end >= this.explicitStart && !query.includes('\n') ? { start: this.explicitStart, end, query } : undefined;
+    }
     const start = before.lastIndexOf('@');
     if (start < 0 || (start > 0 && /[A-Za-z0-9._%+@-]/u.test(before[start - 1]!))) return undefined;
     const query = before.slice(start + 1);
@@ -152,6 +168,7 @@ export class NoteMention {
 
   private close(dismiss = false): void {
     if (dismiss && this.trigger) this.dismissed = this.trigger.start;
+    this.explicitStart = undefined;
     this.trigger = undefined;
     this.popup.hidden = true;
     this.input.setAttribute('aria-expanded', 'false');

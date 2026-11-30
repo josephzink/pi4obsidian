@@ -42,6 +42,8 @@ export async function sessionLocation(vault: string, file: unknown, allowMissing
     const stat = await lstat(file);
     if (stat.isSymbolicLink()) throw new Error('会话文件不能是符号链接。');
     if (!stat.isFile()) throw new Error('会话历史不是普通 JSONL 文件。');
+    // Each history must have one pathname for the panel's writer reservation.
+    if (stat.nlink !== 1) throw new Error('会话文件不能是硬链接。');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       if (allowMissing) return file;
@@ -102,6 +104,7 @@ export async function readSession(vault: string, file: string): Promise<{ summar
   try {
     const before = await handle.stat();
     if (!before.isFile()) throw new Error('会话历史不是普通文件。');
+    if (before.nlink !== 1) throw new Error('会话文件不能是硬链接。');
     if (before.size > MAX_HISTORY_BYTES) throw new Error('会话超过 64 MiB，暂不支持在插件中恢复。');
     const bytes = await handle.readFile();
     const after = await handle.stat();

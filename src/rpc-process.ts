@@ -131,6 +131,11 @@ export class RpcProcess {
     }
   }
 
+  get hasLiveChild(): boolean {
+    const child = this.child;
+    return !!child?.pid && child.exitCode === null && child.signalCode === null;
+  }
+
   close(): Promise<void> {
     return this.closePromise ??= this.shutdown();
   }

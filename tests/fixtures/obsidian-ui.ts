@@ -29,6 +29,7 @@ export class FileSystemAdapter {
   getBasePath(): string { return this.basePath; }
 }
 export class Notice { constructor(_message: string) {} }
+export function setIcon(element: HTMLElement, icon: string): void { element.dataset.icon = icon; }
 export class MarkdownView {}
 export class TFolder { isRoot(): boolean { return false; } }
 export class Setting {

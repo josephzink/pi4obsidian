@@ -42,27 +42,31 @@ beforeEach(async () => {
 });
 afterEach(async () => { await view?.onClose(); style?.remove(); vi.restoreAllMocks(); document.body.replaceChildren(); });
 
-it('会话标签为无图标的单行圆角样式，关闭按钮居左，状态不占第二行，+ 紧接标签列表', () => {
+it('会话标签为单行圆角样式，关闭按钮居右，标签列表不滚动', () => {
   const bar = root.querySelector<HTMLElement>('.pi-chat-tabs')!;
   const row = bar.querySelector<HTMLElement>('.pi-chat-tab')!;
   const select = row.querySelector<HTMLButtonElement>('[role=tab]')!;
   const close = row.querySelector<HTMLButtonElement>('.pi-chat-tab-close')!;
   const status = row.querySelector<HTMLElement>('.pi-chat-tab-status')!;
   const add = bar.querySelector<HTMLButtonElement>('.pi-chat-new-tab')!;
-  expect(bar.querySelector('svg, img, .svg-icon')).toBeNull();
-  expect(getComputedStyle(bar).overflowY).toBe('hidden');
+  const more = bar.querySelector<HTMLButtonElement>('.pi-chat-more-tabs')!;
+  expect(row.querySelector('svg, img, .svg-icon')).toBeNull();
+  const list = bar.querySelector('[role=tablist]')!;
+  expect(getComputedStyle(list).overflow).toBe('clip');
   expect(getComputedStyle(row).height).toBe('28px');
   expect(getComputedStyle(row).borderTopWidth).toBe('0px');
   expect(getComputedStyle(row).borderRadius).toBe('5px');
   expect(getComputedStyle(select).flexDirection).toBe('row');
-  expect(getComputedStyle(close).order).toBe('-1');
+  expect(select.nextElementSibling).toBe(close);
   expect(getComputedStyle(status).position).toBe('absolute');
   expect(getComputedStyle(status).clipPath).toBe('inset(50%)');
   expect(select.getAttribute('aria-label')).toContain('未连接');
   expect(select.getAttribute('aria-selected')).toBe('true');
   expect(row.classList.contains('is-active')).toBe(true);
   expect(getComputedStyle(row.querySelector('.pi-chat-tab-title')!).textOverflow).toBe('ellipsis');
-  expect(add.previousElementSibling).toBe(bar.querySelector('[role=tablist]'));
+  expect(more.previousElementSibling).toBe(list);
+  expect(add.previousElementSibling).toBe(more);
+  expect(more.hidden).toBe(true);
   expect(add.textContent).toBe('+');
   row.dataset.attention = 'true';
   expect(getComputedStyle(status).position).toBe('static');
@@ -145,7 +149,7 @@ it('文件、目录与选区统一限宽并用 CSS 省略，悬停保留完整�
   expect(pathCard()?.textContent).toContain('行 1–2');
   for (const chip of chips) {
     const label = chip.querySelector<HTMLElement>('.pi-chat-chip-source')!;
-    expect(getComputedStyle(chip).maxWidth).toBe('220px');
+    expect(getComputedStyle(chip).maxWidth).toBe('min(220px, 100%)');
     expect(getComputedStyle(chip).minWidth).toBe('0');
     expect(getComputedStyle(label).whiteSpace).toBe('nowrap');
     expect(getComputedStyle(label).overflow).toBe('hidden');
@@ -177,7 +181,7 @@ it('聊天框与空白区域没有 tooltip，只有上下文标签显示路径�
   expect(pathCard()).toBeNull();
   hoverPath(chip);
   expect(pathCard()).not.toBeNull();
-  expect(root.querySelector('[title]')).toBeNull();
+  expect(root.querySelector('.pi-chat-input-area [title], .pi-chat-context [title], .pi-chat-log[title]')).toBeNull();
   chip.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: input }));
   expect(pathCard()).toBeNull();
 });

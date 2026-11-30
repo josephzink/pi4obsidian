@@ -57,7 +57,9 @@ process.stdin.on('data', (chunk) => {
 process.stdin.on('end', () => {
   trace({ type: 'shutdown', busy });
   if (busy) appendFileSync(join(process.cwd(), 'ORPHANED_TASK'), 'task was not aborted');
-  control.destroy(); process.exit(0);
+  const finish = () => { control.destroy(); process.exit(0); };
+  if (process.env.FAKE_PI_SLOW_EXIT === 'yes') setTimeout(finish, 200);
+  else finish();
 });
 
 function handle(command) {

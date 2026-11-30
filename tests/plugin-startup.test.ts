@@ -221,8 +221,10 @@ it('运行中的面板关闭后立即重新打开，先停止旧进程，再自�
   const oldFile = chat.state.sessionFile;
   const pid = (await starts())[0]!.pid as number;
   leaves[0]!.detach();
+  const reopening = plugin.openChat();
+  await Promise.resolve();
   expect(chat.state.phase).toBe('closing');
-  await plugin.openChat();
+  await reopening;
   await vi.waitFor(() => expect(chat.state.phase).toBe('idle'));
   expect(alive(pid)).toBe(false);
   expect(chat.state.sessionFile).not.toBe(oldFile);

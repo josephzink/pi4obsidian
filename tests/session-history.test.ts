@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { access, chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, truncate, writeFile } from 'node:fs/promises';
+import { access, chmod, link, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, truncate, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -256,12 +256,16 @@ it('丢失文件不被 Pi 自动重建，越界路径/文件链接/目录链接�
   await expect(access(missing)).rejects.toThrow();
   const linked = join(directory, 'linked.jsonl');
   await symlink(other, linked);
+  const hardLinked = join(directory, 'hard-linked.jsonl');
+  await link(other, hardLinked);
   await symlink(home, join(directory, 'parent-link'));
   const traversal = `${directory}/parent-link/../outside.jsonl`;
   await expect(chat.restoreSession(traversal)).rejects.toThrow('历史目录');
   await chat.refreshSessions();
   expect(chat.state.sessions.find((row) => row.file === linked)?.error).toContain('符号链接');
   await expect(chat.restoreSession(linked)).rejects.toThrow('符号链接');
+  expect(chat.state.sessions.find((row) => row.file === hardLinked)?.error).toContain('硬链接');
+  await expect(chat.restoreSession(hardLinked)).rejects.toThrow('硬链接');
   await rm(directory, { recursive: true });
   await symlink(home, directory);
   await expect(chat.refreshSessions()).rejects.toThrow('符号链接');

@@ -97,6 +97,12 @@ export class ChatSession {
   modelLevels(key: string): string[] { return [...(this.observedLevels.get(key) ?? [])]; }
 
   constructor(private readonly options: ChatOptions) {}
+
+  /** Keep ownership through error/closing, while the child may still be exiting. */
+  get ownedSessionFile(): string | undefined {
+    return this.rpc?.hasLiveChild ? this.current.sessionFile : undefined;
+  }
+
   get state(): ChatState {
     const state = structuredClone(this.current);
     state.models.scopeError = modelScopeError(state.models.current, this.modelPolicy());
@@ -314,7 +320,7 @@ export class ChatSession {
       }
     } catch (error) {
       if (this.opening === opening && this.current.phase === 'switching') {
-        this.current.phase = closedOld ? 'error' : previous;
+        this.current.phase = closedOld || previous === 'disconnected' ? 'error' : previous;
         this.current.error = this.safeError(error).message;
       }
       throw this.safeError(error);
@@ -327,13 +333,16 @@ export class ChatSession {
     const epoch = ++this.epoch;
     const launchAbort = this.launchAbort = new AbortController();
     const policy = this.modelPolicy();
-    this.current = { ...this.current, phase: 'connecting', permissionMode: 'pi-default', models: { available: [], levels: [] }, entries: [], dialogs: [], sessionFile: undefined, error: undefined };
+    this.current = { ...this.current, phase: 'connecting', permissionMode: 'pi-default', models: { available: [], levels: [] }, entries: [], dialogs: [], error: undefined };
     this.assistant = undefined;
     this.blocks.clear();
     this.emit();
     let ownedRpc: RpcProcess | undefined;
     try {
       await this.rpc?.close();
+      if (epoch !== this.epoch) throw new Error('连接已取消。');
+      // Only stop advertising the old path after its writer has exited.
+      this.current.sessionFile = undefined;
       const { cwd, directory } = await historyPaths(this.options.vaultPath, true);
       this.sessionDir = directory;
       const env = await resolveLaunchEnvironment(this.options.env ?? process.env, launchAbort.signal);
@@ -349,7 +358,7 @@ export class ChatSession {
       });
       // Keep an early spawn exception from leaving a separate unhandled readiness rejection.
       void ready.catch(() => {});
-      this.rpc = ownedRpc = new RpcProcess({
+      const rpc = this.rpc = ownedRpc = new RpcProcess({
         executable, args: ['--mode', 'rpc', '--session-dir', this.sessionDir, '--extension', this.options.bridgePath, ...(resumeFile ? ['--session', resumeFile] : [])], cwd, env,
         timeoutMs: this.options.timeoutMs ?? 45_000,
         onEvent: (record) => { if (epoch === this.epoch) this.handleEvent(record); },
@@ -376,8 +385,9 @@ export class ChatSession {
         },
         onError: (error) => { if (epoch === this.epoch) this.fail(error); },
       });
-      this.rpc.start();
+      rpc.start();
       const bridge = await ready;
+      if (epoch !== this.epoch) throw new Error('连接已取消。');
       this.readyResolve = undefined;
       this.readyReject = undefined;
       clearTimeout(this.startupTimer);
@@ -385,25 +395,26 @@ export class ChatSession {
       if (bridge.policyVersion !== POLICY_VERSION || bridge.permissionMode !== 'pi-default') throw new Error('Pi 权限桥接不兼容。请一并更新插件与 pi-bridge.mjs 后重试。');
       if (await realpath(String(bridge.cwd)) !== cwd || await realpath(String(bridge.sessionDir)) !== this.sessionDir) throw new Error('Pi 工作目录或历史目录与当前 Vault 不符。');
       const activityVersion = this.activityVersion;
-      let state = await this.rpc.request('get_state');
+      let state = await rpc.request('get_state');
       const sessionFile = await sessionLocation(this.options.vaultPath, state.sessionFile, resumeFile === undefined);
       if (resumeFile !== undefined) {
         if (sessionFile !== resumeFile) throw new Error('Pi 未打开所选会话；已断开，未转向其他历史。');
         await readSession(this.options.vaultPath, resumeFile);
-        const records = await this.rpc.request('get_entries');
+        const records = await rpc.request('get_entries');
         if (epoch !== this.epoch) throw new Error('连接已取消。');
         this.current.entries = [...restoredEntries(records.entries, records.leafId), ...this.current.entries];
       }
       if (!state.model && !policy.defaultModel && policy.visibleModels === null) throw new Error('Pi 没有可用模型。请先在终端登录并配置模型，再重新连接。');
-      try { state = await this.queryModelSettings(this.rpc, epoch, state); }
+      if (epoch !== this.epoch) throw new Error('连接已取消。');
+      try { state = await this.queryModelSettings(rpc, epoch, state); }
       catch (error) {
         // Missing optional model RPC capabilities must not break the existing chat.
         // Transport/protocol failures, however, already invalidated the connection.
         if (epoch !== this.epoch || this.current.phase === 'error') throw error;
       }
       if (resumeFile === undefined) {
-        state = await this.initializeModel(this.rpc, epoch, state, policy);
-        if (policy.defaultModel && policy.defaultEffort) state = await this.initializeEffort(this.rpc, epoch, policy.defaultModel, policy.defaultEffort);
+        state = await this.initializeModel(rpc, epoch, state, policy);
+        if (policy.defaultModel && policy.defaultEffort) state = await this.initializeEffort(rpc, epoch, policy.defaultModel, policy.defaultEffort);
       }
       if (!this.current.models.current) throw new Error('Pi 没有可用模型。请先在终端登录并配置模型，再重新连接。');
       if (epoch !== this.epoch) throw new Error('连接已取消。');
@@ -705,6 +716,10 @@ export class ChatSession {
     this.emit();
   }
 
+  async drainFailedConnection(): Promise<void> {
+    if (this.current.phase === 'error') await this.rpc?.close();
+  }
+
   close(): Promise<void> {
     if (this.closing) return this.closing;
     ++this.epoch;
@@ -837,8 +852,10 @@ export class ChatSession {
     this.current.error = this.safeError(error).message;
     this.interruptActivity('Pi 连接中断，工具结果未确认。');
     this.current.phase = 'error';
+    const rpc = this.rpc;
+    const owned = this.ownedSessionFile;
     this.emit();
-    void this.rpc?.close();
+    void rpc?.close().then(() => { if (owned && rpc === this.rpc) this.emit(); });
   }
   private interruptActivity(reason: string): void {
     for (const entry of this.current.entries) {
